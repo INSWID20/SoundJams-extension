@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install SoundJams: listen to SoundCloud with friends</title>
+<meta name="description" content="Three steps to install Jam in Chrome or Edge and join a friend's listening session on SoundCloud.">
+<style>
+:root{
+  --well:#141416;--bg:#1C1C1E;--raise:#2C2C2E;--hover:#3A3A3C;--line:rgba(255,255,255,.08);
+  --text:#F2F2F7;--dim:#A1A1A6;--faint:#8E8E93;--live:#F2304B;--warn:#FFD60A;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{background:var(--well)}
+body{margin:0;color:var(--text);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+::selection{background:rgba(242,48,75,.35)}
+a{color:var(--text);text-underline-offset:3px;text-decoration-color:rgba(242,242,247,.4)}
+a:hover{text-decoration-color:var(--text)}
+:focus-visible{outline:2px solid var(--live);outline-offset:3px;border-radius:8px}
+main{max-width:640px;margin:0 auto;padding:72px 24px 96px}
+
+/* top: the mark and the promise */
+.mark{display:flex;align-items:center;gap:12px;margin-bottom:40px}
+.mark svg{flex:none}
+.mark b{font-size:17px;font-weight:650;letter-spacing:-.01em}
+h1{font-size:clamp(30px,5.4vw,40px);line-height:1.12;letter-spacing:-.025em;font-weight:700;margin:0 0 16px;text-wrap:balance}
+.lede{color:var(--dim);font-size:18px;margin:0 0 36px;max-width:56ch}
+
+/* the real pill, so people recognise it on SoundCloud */
+.scene{position:relative;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:28px 20px 20px;margin:0 0 64px;overflow:hidden}
+.scene p{margin:0;color:var(--faint);font-size:13px;max-width:28ch}
+.scene .stage{position:relative;display:flex;justify-content:flex-end;margin-top:56px}
+.pill{display:inline-flex;align-items:center;gap:4px;height:44px;padding:0 6px 0 4px;border-radius:22px;background:var(--bg);border:1px solid var(--line);
+  box-shadow:0 10px 30px rgba(0,0,0,.5),0 1px 4px rgba(0,0,0,.3);font-size:13px}
+.pill .open{display:inline-flex;align-items:center;gap:9px;height:36px;padding:0 12px;border-radius:18px}
+.pill b{font-size:14px;font-weight:650}
+.pill .info{color:var(--dim);font-size:12.5px}
+.pill .primary{height:32px;padding:0 14px;border-radius:16px;background:var(--text);color:#111;font-weight:600;display:inline-flex;align-items:center;margin-left:2px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--live);position:relative;flex:none}
+.dot:after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--live);animation:pulse 2s ease-out infinite}
+@keyframes pulse{from{transform:scale(1);opacity:.6}to{transform:scale(2.8);opacity:0}}
+.float{position:absolute;right:44px;bottom:50px;display:flex;flex-direction:column;align-items:center;gap:3px;animation:rise 3.2s cubic-bezier(.2,.7,.3,1) infinite}
+.float i{font-style:normal;font-size:28px;line-height:1;filter:drop-shadow(0 4px 10px rgba(0,0,0,.45))}
+.float small{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:9px;background:rgba(28,28,30,.85);color:var(--dim)}
+@keyframes rise{0%{opacity:0;transform:translateY(16px) scale(.6)}15%{opacity:1;transform:translateY(-8px) scale(1.1) rotate(-4deg)}70%{opacity:1}100%{opacity:0;transform:translateY(-90px) rotate(6deg)}}
+@media (prefers-reduced-motion:reduce){.dot:after{animation:none}.float{animation:fade 3.2s ease infinite}@keyframes fade{0%,100%{opacity:0}20%,75%{opacity:1}}}
+
+h2{font-size:22px;letter-spacing:-.015em;line-height:1.25;margin:0 0 20px;font-weight:650}
+section{margin-bottom:64px}
+ol.steps{list-style:none;margin:0;padding:0;counter-reset:s;display:grid;gap:28px}
+ol.steps>li{counter-increment:s;position:relative;padding-left:48px}
+ol.steps>li:before{content:counter(s);position:absolute;left:0;top:0;width:32px;height:32px;border-radius:16px;background:var(--raise);display:grid;place-items:center;font-weight:650;font-size:14px;font-variant-numeric:tabular-nums}
+ol.steps h3{margin:4px 0 0;font-size:17px;font-weight:600;letter-spacing:-.01em}
+ol.steps p,ol.steps ul{margin:6px 0 0;color:var(--dim)}
+ol.steps ul{padding-left:18px}
+ol.steps li li{margin:4px 0}
+strong{color:var(--text);font-weight:600}
+.addr{display:inline-flex;align-items:center;gap:6px;margin:10px 0 2px;background:var(--well);border:1px solid var(--line);border-radius:10px;padding:4px 4px 4px 12px;font-size:14px;font-weight:500;color:var(--text)}
+.addr button{font:600 12.5px/1 -apple-system,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--raise);border:0;border-radius:8px;height:28px;padding:0 10px;cursor:pointer;transition:background .15s}
+.addr button:hover{background:var(--hover)}
+.todo{display:block;margin-top:10px;padding:10px 12px;border-radius:10px;border:1px dashed rgba(255,214,10,.45);color:var(--warn);font-size:14px}
+
+.plain{color:var(--dim);margin:0}
+dl{margin:0;display:grid;gap:20px}
+dt{font-weight:600}
+dd{margin:4px 0 0;color:var(--dim)}
+
+footer{border-top:1px solid var(--line);padding-top:24px;color:var(--faint);font-size:13px}
+footer p{margin:0 0 8px}
+</style>
+</head>
+<body>
+<main>
+  <div class="mark">
+    <svg width="32" height="32" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g3" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="#48484b"/><stop offset="1" stop-color="#222226"/></linearGradient></defs><rect x="0" y="0" width="128" height="128" rx="32" fill="url(#g3)"/><g transform="translate(0 0) scale(1.3333333333333333)"><clipPath id="c2"><rect width="96" height="96" rx="24"/></clipPath><mask id="m1"><rect width="96" height="96" fill="#fff"/><g fill="#000"><circle cx="60" cy="45" r="16.6"/><ellipse cx="60" cy="104" rx="28.48" ry="44.97599999999999"/></g><path d="M42.84 46.32a17.16 17.16 0 0 1 34.32 0" fill="none" stroke="#000" stroke-width="11.288" stroke-linecap="round"/><rect x="35.74400000000001" y="35.989999999999995" width="14.192" height="21.98" rx="7.096" fill="#000"/><rect x="70.064" y="35.989999999999995" width="14.192" height="21.98" rx="7.096" fill="#000"/></mask><g clip-path="url(#c2)"><g mask="url(#m1)"><g fill="#F2304B"><circle cx="33" cy="38" r="10.5"/><ellipse cx="33" cy="104" rx="19.95" ry="52.14"/></g></g><g fill="#F7F7FA"><circle cx="60" cy="45" r="13.200000000000001"/><ellipse cx="60" cy="104" rx="25.080000000000002" ry="41.57599999999999"/></g><path d="M42.84 46.32a17.16 17.16 0 0 1 34.32 0" fill="none" stroke="#F2304B" stroke-width="4.488" stroke-linecap="round"/><rect x="39.144000000000005" y="39.38999999999999" width="7.3919999999999995" height="15.180000000000001" rx="3.6959999999999997" fill="#F2304B"/><rect x="73.464" y="39.38999999999999" width="7.3919999999999995" height="15.180000000000001" rx="3.6959999999999997" fill="#F2304B"/></g></g></svg>
+    <b>Jam</b>
+  </div>
+
+  <h1>Listen to SoundCloud with friends, at the same moment.</h1>
+  <p class="lede">A friend sent you a Jam link. Install the extension once (about two minutes), open the link, and you hear exactly what they hear. Press Hype and everyone's Jam pill bursts.</p>
+
+  <div class="scene" aria-hidden="true">
+    <p>On soundcloud.com, look for this in the bottom-right corner.</p>
+    <div class="stage">
+      <div class="float"><i>🔥</i><small>Ana</small></div>
+      <span class="pill"><span class="open"><span class="dot"></span><b>Jam</b><span class="info">You’re invited</span></span><span class="primary">Join &amp; listen</span></span>
+    </div>
+  </div>
+
+  <section aria-labelledby="install">
+    <h2 id="install">Install it in three steps</h2>
+    <ol class="steps">
+      <li>
+        <h3>Get the Jam folder</h3>
+        <p>Open <a href="https://github.com/INSWID20/soundcloud-jam-extension">the Jam page on GitHub</a>, press the green <strong>Code</strong> button, then <strong>Download ZIP</strong>. Unzip it somewhere you won’t delete it, like your Documents folder: the browser keeps loading it from there.</p>
+      </li>
+      <li>
+        <h3>Load it in Chrome or Edge</h3>
+        <p>Paste this into the address bar and press Enter:</p>
+        <div><span class="addr"><span id="addr">chrome://extensions</span><button type="button" id="copy">Copy</button></span></div>
+        <ul>
+          <li>In Edge, use <strong>edge://extensions</strong> instead.</li>
+          <li>Turn on <strong>Developer mode</strong> (a switch near the top).</li>
+          <li>Click <strong>Load unpacked</strong> and pick the <strong>extension</strong> folder inside the unzipped folder: the one that has a file named <strong>manifest.json</strong> in it.</li>
+        </ul>
+      </li>
+      <li>
+        <h3>Open the invite link and join</h3>
+        <p>Open your friend’s link. If SoundCloud shows a privacy banner, make your choice first. Press <strong>Join &amp; listen</strong> in the bottom-right corner. You can close the sign-in box and listen without an account.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="host">
+    <h2 id="host">Start your own</h2>
+    <p class="plain">Open any track on soundcloud.com, press play, then <strong>Start Jam</strong>. Press <strong>Copy invite link</strong> and send it. Everyone you invite needs the extension too. When you’re done, <strong>End Jam</strong> closes it for everyone.</p>
+  </section>
+
+  <section aria-labelledby="help">
+    <h2 id="help">If something’s off</h2>
+    <dl>
+      <div><dt>“Waking up the Jam server”</dt><dd>The server sleeps when nobody is using it. It takes up to a minute to start; leave the tab open.</dd></div>
+      <div><dt>The pill says Resync</dt><dd>You paused or skipped on your own. Press <strong>Resync</strong> to catch up with everyone.</dd></div>
+      <div><dt>No sound, or the page won’t scroll</dt><dd>SoundCloud’s sign-in box is open: it stops the music and locks scrolling until you close it with the × at the top right. Jam works without an account. Also check the tab isn’t muted.</dd></div>
+      <div><dt>Can’t see the Jam pill</dt><dd>SoundCloud’s cookie banner covers the bottom of the page on your first visit. Answer it, and the pill is underneath.</dd></div>
+      <div><dt>Trying it alone with two tabs</dt><dd>SoundCloud pauses your other tabs when one plays. Use a second browser profile or a second computer.</dd></div>
+      <div><dt>Updating to a new version</dt><dd>Your version is at the bottom of the Jam panel. Download the ZIP again, put the new files where the old folder was, then press the reload arrow on Jam in <strong>chrome://extensions</strong> and reload your SoundCloud tabs. If a tab says <strong>Jam was updated</strong>, reload that tab.</dd></div>
+      <div><dt>No Jam pill at all</dt><dd>It only shows on soundcloud.com, on a computer, in Chrome or Edge. Reload the page after installing.</dd></div>
+    </dl>
+  </section>
+
+  <footer>
+    <p>Jam is an independent project, not made by or affiliated with SoundCloud.</p>
+    <p>Jam needs no account and has no tracking of its own. The server shares tracks, the queue, Hype and your chosen name with the room. Starting or joining while signed in also shares your public SoundCloud profile picture. Signed-out listeners appear as initials. Rooms disappear minutes after everyone leaves.</p>
+  </footer>
+</main>
+<script>
+document.getElementById('copy').addEventListener('click',async e=>{
+  const b=e.currentTarget,text=document.getElementById('addr').textContent;
+  try{await navigator.clipboard.writeText(text);b.textContent='Copied';}
+  catch{getSelection().selectAllChildren(document.getElementById('addr'));b.textContent='Press Ctrl+C';}
+  setTimeout(()=>{b.textContent='Copy';},1800);
+});
+</script>
+</body>
+</html>

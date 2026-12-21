@@ -1,0 +1,10 @@
+# Render Blueprint: deploys only the room server (server/). The extension is loaded unpacked in the browser.
+services:
+  - type: web
+    name: soundcloud-jam-server
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health

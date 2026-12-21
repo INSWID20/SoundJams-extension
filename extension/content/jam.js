@@ -1,0 +1,1085 @@
+// Jam panel and room sync. Isolated-world content script: talks to the room server over a WebSocket
+// and to player.js (in the page) over window CustomEvents. The sync decisions live in sync.js (JamSync).
+(()=>{
+// The room server. For local testing use 'ws://localhost:3000' (and run server/ with npm start).
+const SERVER='wss://soundcloud-jam-server.onrender.com';
+const HEALTH=new URL('/health',SERVER.replace(/^ws/,'http')).href;
+
+// ---------- bridge to player.js ----------
+let callId=0;const pending=new Map();
+addEventListener('jam:reply',e=>{
+  let m;try{m=JSON.parse(e.detail);}catch{return;}
+  const done=pending.get(m?.id);if(done){pending.delete(m.id);done(m.result);}
+});
+function player(fn,...args){
+  return new Promise(resolve=>{
+    const id='jam'+(++callId);pending.set(id,resolve);
+    dispatchEvent(new CustomEvent('jam:cmd',{detail:JSON.stringify({id,fn,args})}));
+    // loadTrack may wait up to a minute for the visitor to close SoundCloud's sign-in popup.
+    const owner=currentTick;
+    setTimeout(()=>{
+      if(!pending.delete(id))return;
+      if(fn==='loadTrack'&&currentTick===owner)player('cancelLoad');
+      resolve(null);
+    },fn==='loadTrack'?90000:12000);
+  });
+}
+
+// ---------- room ----------
+let socket=null,active=false,room=null,host=false,state=null,offset=0,lastPong=0,lastPing=0,connectSince=0,pongs=[];
+let entered=false; // the server accepted this connection into the room (welcome)
+let ready=false,ending=false,endTimer,reconnectSince=null,reconnectNotice; // wait for fresh room state
+let resumeToken=null;
+let supportsRoomAccess=false,joining=false;
+const online=()=>ready&&socket?.readyState===1;
+let joined=false,detached=false,waitingForHost=false,selfUntil=0,wasPlaying=false;
+let currentTick=null,replay=false;
+let lastPlaying=null; // the player's state the last time it was seen playing
+let stuck=null; // host: the room's track would not start here; the host starts it with SoundCloud's play
+let loadFailed=false; // guest: detached because the host's track would not open, not by the guest's choice
+let outdated=false; // the extension was updated or removed: this tab still runs the old copy
+let renaming=false; // the name field is open again after a name was saved
+let signinBox=false; // SoundCloud's sign-in box is blocking playback (and page scrolling) until it is closed
+let loadedUntil=0; // SoundCloud's autoplay may still override a track opened before then
+let reported=null,awaiting=null,awaitingUntil=0;
+const now=()=>Date.now();
+const roomFromHash=()=>/(?:^#|&)jam=([\w-]{8,64})/.exec(location.hash)?.[1]||null;
+const send=m=>{if(socket?.readyState===1&&(m.type==='ping'||m.type==='enter'||ready&&!ending))socket.send(JSON.stringify(m));};
+const expect=(url)=>{awaiting=url;awaitingUntil=now()+3000;};
+function next(track,index){
+  expect('next');
+  send({type:'next',id:track.id,index}); // index only for pre-0.2.6 servers
+}
+const myName=()=>localStorage.getItem('jam-name')||'';
+
+// Guests connect for the invitation preview before joining. Only share after Join.
+let lastAvatar=null,checkingAvatar=null;
+async function refreshAvatar(){
+  if(!joined||!online()||ending||checkingAvatar===socket)return;
+  const origin=checkingAvatar=socket;
+  const avatar=await player('getAvatar');
+  if(checkingAvatar===origin)checkingAvatar=null;
+  if(origin!==socket||!joined||!online()||ending||avatar===lastAvatar)return;
+  lastAvatar=avatar;send({type:'avatar',avatar});
+}
+function validAvatar(value){
+  return typeof value==='string'&&/^(?:default|avatars-[\w-]{1,180}\.(?:jpe?g|png|webp|avif))$/i.test(value);
+}
+setInterval(refreshAvatar,3000);
+addEventListener('focus',refreshAvatar);
+
+function connect(){
+  lastAvatar=null;
+  const old=socket;socket=null;old?.close(); // never two room connections at once (Start Jam while already in one)
+  const s=new WebSocket(SERVER);socket=s;entered=false;lastPong=lastPing=0;pongs=[];
+  s.onopen=async()=>{
+    if(socket!==s)return;
+    send({type:'ping',sent:now()}); // answered before the room's state, so the first state already has a clock
+    for(let i=1;i<3;i++)setTimeout(()=>send({type:'ping',sent:now()}),i*300);
+    if(room){
+      const key=sessionStorage.getItem('jam-key-'+room);
+      const resume=resumeToken||sessionStorage.getItem('jam-resume-'+room);
+      return send({type:'enter',room,key,resume,roomAccess:true,synced:sessionStorage.getItem('jam-synced')===room,
+        canHost:true,preview:!joined&&!resume,name:joined||key||resume?myName():''});
+    }
+    const p=await player('getState');
+    if(socket!==s)return;
+    if(!p){toast('Play a track first, then start a Jam.');return leave();}
+    send({type:'enter',track:p,playing:p.playing,position:p.position,name:myName(),canHost:true,roomAccess:true});
+  };
+  s.onmessage=e=>{if(socket!==s)return;let m;try{m=JSON.parse(e.data);}catch{return;}onMessage(m);};
+  s.onclose=e=>{
+    if(socket!==s)return;
+    if(e?.code===4001)return onMessage({type:'replaced'});
+    if(e?.code===4002)return onMessage({type:'removed'});
+    reconnect();
+  };
+}
+function reconnect(){
+  cancelHypeHold();
+  const s=socket;socket=null;s?.close();
+  clearTimeout(endTimer);endArmed=0;ready=ending=false;
+  joining=false;
+  if(state&&reconnectSince===null){
+    reconnectSince=now();
+    reconnectNotice=setTimeout(render,2000);
+  }
+  if(state)resetPlayback();
+  render();
+  if(active)setTimeout(()=>{if(active&&!socket)connect();},1500);
+}
+function onMessage(m){
+  if(m.type==='added')return pendingAdds.get(m.url)?.('Added');
+  if(m.type==='full')return pendingAdds.get(m.url)?.('Queue full');
+  if(m.type==='pong'){lastPong=now();pongs=[...pongs.slice(-4),{rtt:lastPong-m.sent,offset:m.at-(m.sent+lastPong)/2}];offset=JamSync.clockOffset(pongs);return;}
+  // Refused before welcome (e.g. the room is gone after a server restart): leave instead of showing a frozen room.
+  if(m.type==='error'){if(!entered||m.code==='locked')leave();toast(m.message);return;}
+  if(m.type==='ended'){leave();toast('The host ended the Jam.');return;}
+  if(m.type==='removed'){leave();toast('The host removed you from this Jam or refreshed the invite.');return;}
+  if(m.type==='replaced'){leave();toast('This Jam is open in another tab.');return;}
+  if(m.type==='role'){
+    host=m.host;
+    if(host)sessionStorage.setItem('jam-key-'+room,m.key);
+    else sessionStorage.removeItem('jam-key-'+room);
+    if(m.resume){
+      resumeToken=m.resume;sessionStorage.setItem('jam-resume-'+room,m.resume);
+    }
+    clearTimeout(endTimer);
+    endArmed=0;ending=false;
+    resetPlayback();
+    detached=loadFailed=false;
+    takingHost=host;
+    toast(host?'You’re hosting the Jam now.':m.name+' is hosting the Jam now.');
+    return;
+  }
+  if(m.type==='welcome'){
+    const previous=room;
+    entered=true;room=m.room;host=m.host;if(host)joined=true;
+    supportsRoomAccess=m.roomAccess===true;
+    if(m.resume){
+      resumeToken=m.resume;joined=true;sessionStorage.setItem('jam-resume-'+room,m.resume);
+    }
+    joining=false;
+    if(previous&&previous!==room){
+      sessionStorage.removeItem('jam-key-'+previous);
+      sessionStorage.removeItem('jam-resume-'+previous);
+      if(sessionStorage.getItem('jam-synced')===previous)sessionStorage.setItem('jam-synced',room);
+      toast('Invite refreshed. Copy the new link to invite someone.');
+    }
+    if(m.key)sessionStorage.setItem('jam-key-'+room,m.key);
+    else sessionStorage.removeItem('jam-key-'+room);
+    sessionStorage.setItem('jam-room',room);
+    if(roomFromHash()!==room)history.replaceState(history.state,'',location.pathname+location.search+'#jam='+room);
+    render();return;
+  }
+  if(m.type==='state'){
+    const prev=state,first=!ready;state=m;ready=true;
+    reconnectSince=null;clearTimeout(reconnectNotice);
+    if(first)refreshAvatar();
+    if(prev&&prev.track.id!==m.track.id){
+      resetPlayback();
+      replay=host&&prev.track.url===m.track.url;
+      if(loadFailed){loadFailed=detached=false;} // a new track gets a fresh try
+      // The room moved to another track: until the guest's tick has opened it, SoundCloud's own events
+      // (its autoplay pick, the jump to 0:00) are not the guest choosing to leave.
+      if(!host&&!detached)selfUntil=Math.max(selfUntil,now()+3000);
+    }
+    if(waitingForHost&&(!roomEnding()||(!prev?.playing&&m.playing)))waitingForHost=false;
+    render();tick();
+  }
+  if(m.type==='hype')hype(m.big===true);
+  if(m.type==='arrival'&&joined){
+    if(m.self)sessionStorage.setItem('jam-synced',room);
+    showArrival(m);
+  }
+}
+// The free server sleeps when idle and takes up to a minute to wake: say so after a few seconds.
+function begin(){connectSince=now();setTimeout(render,4100);connect();render();}
+function start(){active=true;room=null;begin();}
+function enterRoom(id){active=true;room=id;begin();}
+function leave(){
+  cancelHypeHold();
+  active=false;const s=socket;socket=null;s?.close();
+  ready=ending=false;lastAvatar=null;clearTimeout(endTimer);
+  reconnectSince=null;clearTimeout(reconnectNotice);resumeToken=null;supportsRoomAccess=joining=false;
+  $('faces').replaceChildren();renderedFaces=null;
+  if(room){sessionStorage.removeItem('jam-room');sessionStorage.removeItem('jam-key-'+room);sessionStorage.removeItem('jam-resume-'+room);sessionStorage.removeItem('jam-synced');}
+  clearTimeout(arrivalTimer);$('arrival').textContent='';
+  room=state=null;host=joined=detached=loadFailed=false;
+  takingHost=false;
+  hypeUntil=endArmed=0;hypeAt=-1e9;clearTimeout(hypeTimer);
+  resetPlayback();
+  $('url').value='';
+  if(roomFromHash())history.replaceState(history.state,'',location.pathname+location.search);
+  render();
+}
+
+// ---------- keeping the player and the room together ----------
+let takingHost=false;
+function resetPlayback(){
+  syncSample=null;
+  // Invalidate pending bridge replies before stopping navigation in the page.
+  currentTick=reported=awaiting=stuck=lastPlaying=null;
+  wasPlaying=waitingForHost=replay=signinBox=false;
+  loadedUntil=selfUntil=0;
+  player('cancelLoad');
+}
+async function tick(){
+  if(!state||!joined||currentTick||!online()||ending)return;
+  const valid=()=>currentTick===valid;
+  currentTick=valid;
+  try{
+    if(host&&takingHost){
+      await guestTick(valid);
+      if(valid()){
+        takingHost=false;
+        if(loadFailed)stuck=state.track.url;
+      }
+    }else await(host?hostTick(valid):guestTick(valid));
+  }finally{if(valid())currentTick=null;}
+}
+async function hostTick(valid){
+  const p=await player('getState');if(!p||!valid())return;
+  if(replay&&p.url===state.track.url){
+    // A second queue entry with the same URL still starts at the beginning.
+    if(!await player('seek',0)||!valid())return;
+    replay=false;reported=p.url;loadedUntil=now()+6000;
+    await player('play');return;
+  }
+  // Until the host starts the room's track (or plays something else), don't let the old track take the room back.
+  if(stuck){if(p.url===state.track.url||p.playing)stuck=null;else return;}
+  if(p.playing)lastPlaying=p;
+  // The track just ended and SoundCloud jumped back to 0:00: that is not a pause to share. The 'ended' handler moves the room on.
+  else if(p.url===state.track.url&&p.position<1&&JamSync.justFinished(lastPlaying,p.url))return;
+  if(awaiting&&now()>awaitingUntil)awaiting=null;
+  const action=JamSync.hostTrackAction(state,p,reported,awaiting,now()<loadedUntil);
+  if(action==='wait')return;
+  if(action==='load'){
+    const ok=await player('loadTrack',state.track.url);
+    if(!valid())return;
+    replay=false;
+    reported=state.track.url;loadedUntil=now()+6000;
+    if(ok!==true){
+      // Before: the old track kept playing here, got shared after 6 s and pulled every guest back. Pause both instead.
+      stuck=state.track.url;await player('pause');if(!valid())return;
+      send({type:'play',value:false,position:0});
+      toast('Couldn’t start '+state.track.title+(typeof ok==='string'?' ('+ok+')':'')+'. Press play on its SoundCloud page and everyone follows.');render();
+    }
+    return;
+  }
+  // SoundCloud moved on by itself at the end of the room's track (it may not fire 'ended'): the shared queue goes first.
+  if(action==='share'&&state.queue.length&&trackEnding())return next(state.queue[0],0);
+  if(action==='share'){reported=p.url;expect(p.url);send({type:'track',...p});return;}
+  reported=p.url;
+  if(p.playing!==state.playing)return send({type:'play',value:p.playing,position:p.position});
+  if(p.duration&&Math.abs(p.duration-state.track.duration)>0.5)return send({type:'track',...p});
+  const fix=JamSync.hostCorrection(state,p,now(),offset);
+  if(fix!==null)send({type:'seek',value:fix});
+}
+// A player can report playing while buffering. Require two aligned samples
+// with advancing audio before announcing a guest, once per room in this tab.
+let syncSample=null,syncSentAt=0;
+function checkArrival(p,plan){
+  if(host)return;
+  if(sessionStorage.getItem('jam-synced')===room)return;
+  const previous=syncSample;syncSample=null;
+  if(!online()||!state.hostOnline||!state.playing||!p?.playing||signinBox||
+     plan.load||plan.seek!==undefined||plan.play!==undefined)return;
+  syncSample=p.position;
+  if(previous!==null&&p.position>previous&&now()-syncSentAt>3000){
+    syncSentAt=now();
+    send({type:'synced',track:state.track.id});
+  }
+}
+async function guestTick(valid){
+  if(detached)return;
+  for(let i=0;i<2;i++){ // a second pass lines up position and play state right after opening a track
+    const p=await player('getState');if(!valid())return;
+    if(waitingForHost&&!roomEnding()){waitingForHost=false;render();}
+    // The guest paused with SoundCloud's button; polling can notice before the pause event arrives.
+    if(p?.playing)lastPlaying=p;
+    const userPaused=JamSync.guestPaused(state,p,wasPlaying,guestNow());
+    wasPlaying=!!p?.playing;
+    if(userPaused)return detach();
+    if(waitingForHost){if(p?.playing){selfUntil=now()+1500;await player('pause');}return;}
+    const plan=JamSync.guestPlan(state,p,now(),offset);
+    checkArrival(p,plan);
+    if(plan.load){
+      selfUntil=Infinity;const ok=await player('loadTrack',plan.load);
+      if(!valid())return;
+      selfUntil=now()+1500;loadedUntil=now()+6000;wasPlaying=false;
+      if(ok!==true){toast('Could not open the host’s track'+(typeof ok==='string'?': '+ok:'')+'.');detached=loadFailed=true;render();return;}
+      continue;
+    }
+    if(plan.seek===undefined&&plan.play===undefined)return;
+    selfUntil=now()+1500;
+    if(plan.seek!==undefined)await player('seek',plan.seek);
+    if(!valid())return;
+    if(plan.play===true)await player('play');else if(plan.play===false)await player('pause');
+    return;
+  }
+}
+// Changes made with SoundCloud's own buttons.
+addEventListener('jam:change',e=>{
+  let m;try{m=JSON.parse(e.detail);}catch{return;}
+  if(m.reason==='signin'){signinBox=true;return render();}
+  if(m.reason==='signin-closed'||m.reason==='play'&&signinBox){signinBox=false;render();if(m.reason==='signin-closed')return;}
+  // A pause while reconnecting is still the guest's (or SoundCloud's other-device pause): don't undo it on reconnect.
+  if(!state||!joined||ending||!online()&&m.reason!=='pause')return;
+  if(m.reason==='otherdevice')toast('SoundCloud paused this tab: your account started playing on another device. One account plays on one device at a time.');
+  if(host){
+    if(takingHost)return;
+    // SoundCloud also fires 'ended' while switching tracks, so only trust it near the room's end.
+    // Block SoundCloud's autoplay when the shared queue has a next track.
+    if(m.reason==='ended'&&trackEnding()&&state.queue.length)next(state.queue[0],0);
+    tick();return;
+  }
+  const ask=JamSync.guestChange(state,m,guestNow());
+  if(ask==='wait'){waitingForHost=true;render();}
+  else if(ask==='detach')detach();
+});
+function trackEnding(){return roomEnding()||JamSync.justFinished(lastPlaying,state.track.url);}
+function roomEnding(){return JamSync.roomEnding(state,now(),offset);}
+function guestNow(){return{ending:trackEnding(),ownChange:now()<selfUntil,justLoaded:now()<loadedUntil,detached,waiting:waitingForHost};}
+function detach(){syncSample=null;detached=true;render();}
+function resync(){detached=waitingForHost=wasPlaying=loadFailed=false;render();tick();}
+
+// ---------- panel ----------
+// A quiet dark panel over SoundCloud's dark page; the pill's edge is the one moving part. The pill below it always shows
+// the one next action (Start, Join, Resync) and Hype in a Jam; the panel above it opens for the track and queue.
+const rootEl=document.createElement('div');rootEl.id='jam-extension-root';
+const shadow=rootEl.attachShadow({mode:'open'});
+const icon=d=>`<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON={
+  person:icon('<circle cx="8" cy="5" r="2.7"/><path d="M2.5 14c0-5.5 11-5.5 11 0"/>'),
+  fold:icon('<path d="M4 6l4 4 4-4"/>'),
+  link:icon('<path d="M6.5 9.5l3-3"/><path d="M7.5 4.5l1-1a2.8 2.8 0 014 4l-1 1"/><path d="M8.5 11.5l-1 1a2.8 2.8 0 01-4-4l1-1"/>'),
+  check:icon('<path d="M3.5 8.5l3 3 6-7"/>'),
+  play:'<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>',
+  remove:icon('<path d="M5 5l6 6M11 5l-6 6"/>'),
+  note:icon('<path d="M6 12V4l6-1.5v8"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="10.5" cy="10.5" r="1.5"/>'),
+};
+shadow.innerHTML=`<style>
+:host{all:initial}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+.dock{--inset:clamp(20px,4vw,26px);position:fixed;right:var(--inset);bottom:76px;width:min(340px,calc(100vw - 2 * var(--inset)));max-height:calc(100dvh - 90px);z-index:2147483000;display:flex;flex-direction:column;align-items:stretch;gap:10px;
+  font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#F2F2F7;color-scheme:dark;
+  --bg:#1C1C1E;--raise:#2C2C2E;--line:rgba(255,255,255,.08);--text:#F2F2F7;--dim:#A1A1A6;--faint:#8E8E93;--live:#F2304B;--warn:#FFD60A}
+::selection{background:rgba(242,48,75,.35)}
+p,h4,ol{margin:0;padding:0}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:disabled{cursor:default;opacity:.48}
+button:focus-visible,input:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.primary{height:32px;padding:0 14px;border-radius:16px;background:var(--text);color:#111;font-weight:600;transition:transform .15s,background .15s}
+.primary:hover{background:#fff}.primary:active{transform:scale(.97)}
+.ghost{height:32px;padding:0 10px;border-radius:16px;color:var(--dim);font-weight:500;transition:background .15s,color .15s}
+.ghost:hover{background:var(--raise);color:var(--text)}
+.icon{width:28px;height:28px;border-radius:14px;color:var(--dim);transition:background .15s,color .15s,transform .25s}
+.icon:hover{background:var(--raise);color:var(--text)}
+
+.dock.left{left:var(--inset);right:auto}
+.dock:not(.expanded) .open{touch-action:none;cursor:grab}
+.dock.dragging .open{cursor:grabbing}
+.panel{position:relative;isolation:isolate;width:100%;min-height:0;display:flex;flex-direction:column;background:#201c24;border:1px solid var(--line);border-radius:20px;
+  box-shadow:0 18px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.35);overflow:hidden;transform-origin:100% 100%;animation:open .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes open{from{opacity:0;transform:translateY(6px) scale(.98)}}
+.glow{position:absolute;inset:0 0 auto;height:190px;pointer-events:none;z-index:-1;overflow:hidden;
+  background:radial-gradient(ellipse at 88% 12%,#4d364d,transparent 76%);mask-image:linear-gradient(#000 15%,transparent)}
+.glow img{width:100%;height:100%;object-fit:cover;filter:blur(25px) saturate(145%);opacity:.43;transform:scale(1.3)}
+header{display:flex;align-items:center;gap:4px;padding:9px 11px 6px;min-height:47px}
+header .msg{flex:1;overflow-wrap:anywhere;color:var(--text);font-weight:500}
+#peopleToggle{margin-right:auto}
+.body{padding:12px 16px 15px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:#3A3A3C transparent}
+.msg{color:var(--dim);font-size:12.5px}
+.dot{width:8px;height:8px;border-radius:50%;background:#636366;flex:none;position:relative}
+.dock.live .dot{background:var(--live)}
+.dock.live .dot:after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--live);animation:pulse 2s ease-out infinite}
+.dock.warn .dot{background:var(--warn)}
+@keyframes pulse{from{transform:scale(1);opacity:.6}to{transform:scale(2.8);opacity:0}}
+
+.room{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.now{display:flex;align-items:center;gap:12px;min-width:0}
+.art{width:56px;height:56px;border-radius:9px;background:var(--raise);flex:none;display:grid;place-items:center;color:var(--faint);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
+.art img{width:100%;height:100%;object-fit:cover;display:block}
+.meta{min-width:0}.meta p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title{font-weight:650;font-size:18px;letter-spacing:-.025em}.artist{color:#d2cdd7;font-size:12.5px}
+
+.rail{height:4px;border-radius:2px;background:#3A3A3C;overflow:hidden}
+.fill{height:100%;width:0;background:var(--text);border-radius:2px}
+.queue-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.queue-head h4{gap:8px;color:var(--text);font-size:13px}
+.queue-head button{height:28px}
+.queue-section{border-top:1px solid var(--line);padding-top:8px}
+.sheet{padding:10px 12px;border:1px solid var(--line);background:#19161d;border-radius:12px}
+.room-menu{display:grid;gap:6px}
+.room-menu button{justify-self:start}
+#roomSettings small{color:var(--faint)}
+
+h4{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--dim)}
+h4 span{font-weight:400;color:var(--faint);font-variant-numeric:tabular-nums}
+ol{list-style:none;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;margin-top:6px;max-height:132px;overflow:auto;scrollbar-width:thin;scrollbar-color:#3A3A3C transparent}
+li{display:flex;align-items:center;gap:8px;min-height:43px;padding:4px 4px 4px 0;border-radius:8px}
+li .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+li .t small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dim);font-size:11.5px}
+li button{height:28px;padding:0 10px;border-radius:13px;background:var(--raise);font-size:12px;font-weight:600;transition:background .15s}
+li button:hover{background:#3A3A3C}
+li .icon{width:26px;height:26px;padding:0;background:none}
+li.empty{min-height:24px;color:var(--dim);font-size:12px}
+form{display:flex;gap:6px;margin-top:8px}
+input{flex:1;min-width:0;height:34px;border-radius:10px;border:1px solid var(--line);background:#141416;padding:0 11px;font-size:12.5px;caret-color:var(--live)}
+input::placeholder{color:var(--faint)}
+form button{height:34px;padding:0 13px;border-radius:10px;background:var(--raise);font-weight:600;font-size:12.5px}
+form button:hover{background:#3A3A3C}
+.people{display:flex;align-items:center;gap:9px;color:#c0bdc7;font-size:12.5px;margin:-3px 0 2px;overflow-wrap:anywhere}
+#faces{display:flex;flex:none;padding-left:5px}
+#faces span{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;margin-left:-5px;
+  color:#201e26;font-size:11px;font-weight:650;background:#d0c2ff;border:1px solid var(--bg)}
+#faces span:nth-child(2){background:#ffd0b4}#faces span:nth-child(3){background:#afdfd8}
+#faces span:nth-child(4){background:#edbddb}
+#faces span{overflow:hidden}
+#faces img{width:100%;height:100%;object-fit:cover;display:block}
+#people,.me span{min-width:0;overflow-wrap:anywhere}
+.people b{color:var(--text);font-weight:500}
+.room-menu summary{cursor:pointer;font-weight:600}
+.room-menu label{display:block;margin:8px 0}
+.room-menu input[type=checkbox]{height:auto;margin:0 4px 0 0;accent-color:var(--live)}
+#roomControls select{max-width:100%;font:inherit;color:inherit;background:#141416;border:1px solid var(--line);border-radius:6px;padding:4px}
+.room-menu button{padding:4px 10px;border-radius:12px;background:var(--raise)}
+.me{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:12.5px}
+.me input{flex:1;height:30px}
+.me b{color:var(--text);font-weight:600}
+#rename{margin-left:auto;height:28px}
+footer{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:4px;padding-top:12px;border-top:1px solid var(--line)}
+footer button{white-space:nowrap}
+footer small{flex-basis:100%;margin-top:8px;color:var(--faint);font-size:11px}
+
+.pill{position:relative;flex:none;width:100%;isolation:isolate;display:flex;align-items:center;gap:4px;height:48px;padding:0 8px 0 6px;border-radius:24px;
+  box-shadow:0 10px 30px rgba(0,0,0,.5),0 1px 4px rgba(0,0,0,.3)}
+.edge{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;pointer-events:none;fill:url(#pillTint);stroke:rgba(255,213,240,.18);stroke-linejoin:round}
+.pill .open{flex:1;justify-content:flex-start;min-width:0;height:36px;padding:0 12px;border-radius:18px;gap:9px}
+.pill .open:hover{background:var(--raise)}
+.pill b{font-size:14px;font-weight:650;letter-spacing:-.01em}
+.pill .info{color:var(--dim);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pill .primary{margin-left:2px}
+.hype{height:32px;padding:0 14px;border-radius:16px;background:#493444;color:#ffdeeb;font-weight:600;font-size:12.5px;transition:background .15s,color .15s,transform .15s}
+.hype:enabled:hover{background:#b72039;color:#fff}.hype:active{transform:scale(.94)}
+.hype{touch-action:manipulation;user-select:none}
+.hype.charging{background:#a72748;box-shadow:inset 0 -3px #f7a6bc}
+#trackCredit{color:var(--dim);font-size:11.5px;margin:3px 0 0;overflow-wrap:anywhere}
+
+.toast{flex:none;overflow:auto;overflow-wrap:anywhere;max-height:22dvh;max-width:min(340px,100%);padding:9px 14px;border-radius:12px;background:#2C2C2E;border:1px solid var(--line);color:var(--text);font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.toast:empty{display:none}
+#arrival{background:#302534;color:#ffdeeb;max-width:100%}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+@media(prefers-reduced-motion:reduce){
+  *,*::after{animation:none!important;transition:none!important;transform:none!important}
+}
+</style>
+<div class="dock" id="dock">
+  <p class="toast" id="arrival" role="status"></p>
+  <p class="toast" id="toast" role="alert"></p>
+  <section class="panel" id="panel" aria-label="Jam" hidden>
+    <div id="glow" class="glow" aria-hidden="true"></div>
+    <header>
+      <button class="ghost" id="peopleToggle" type="button" aria-controls="peopleSheet" aria-expanded="false" hidden><span id="faces"></span>People</button>
+      <button class="ghost" id="copy" aria-label="Copy invite link" title="Copy invite link">${ICON.link}<span>Invite</span></button>
+      <button class="icon" id="settingsToggle" type="button" aria-label="Room options" title="Room options" aria-controls="roomSettings" aria-expanded="false" hidden>•••</button>
+      <button class="icon" id="min" aria-label="Fold the Jam panel">${ICON.fold}</button></header>
+    <div class="body">
+      <p class="msg" id="msg"></p>
+      <div class="room" id="live">
+        <div class="sheet" id="peopleSheet" hidden>
+          <p class="people" id="people"></p>
+          <div class="room-menu" id="roomControls" hidden>
+            <label>Transfer host <select id="hostTarget"><option value="">Choose a listener</option></select></label>
+            <button id="transferHost" type="button" disabled>Transfer</button>
+            <label>Remove listener <select id="removeTarget"><option value="">Choose a listener</option></select></label>
+            <button id="removeListener" type="button" disabled>Remove listener</button>
+          </div>
+          <label class="me" id="nameRow"><span>Your name</span><input id="name" maxlength="20" autocomplete="nickname" spellcheck="false"></label>
+          <p class="me" id="named" hidden><span>You’re <b id="myname"></b></span><button class="ghost" id="rename">Change name</button></p>
+        </div>
+        <div class="room-menu sheet" id="roomSettings" hidden>
+          <div class="room-menu" id="queueControls" hidden>
+            <label><input id="lockJam" type="checkbox"> Lock Jam</label>
+            <label><input id="guestQueue" type="checkbox"> Let guests add tracks</label>
+            <button id="clearQueue" type="button">Clear queue</button>
+          </div>
+          <button id="moveDock" type="button">Move to other side</button>
+          <button id="leave" type="button">Leave</button>
+          <small>SoundJams · unofficial · v${chrome.runtime.getManifest().version}</small>
+        </div>
+        <div class="now"><div class="art" id="art">${ICON.note}</div><div class="meta"><p class="title" id="title"></p><p class="artist" id="artist"></p><p id="trackCredit" hidden></p></div></div>
+        <div aria-hidden="true"><div class="rail"><div class="fill" id="fill"></div></div>
+          <div class="sr"><span id="pos">0:00</span><span id="dur"></span></div></div>
+        <div class="queue-section"><div class="queue-head"><h4>Up next <span id="qcount"></span></h4><button class="ghost" id="addToggle" type="button" aria-controls="add" aria-expanded="false">+ Add</button></div>
+        <p id="queuePaused" hidden>Guest queueing paused</p>
+        <ol id="queue"></ol>
+          <form id="add" hidden><input id="url" type="url" required aria-label="SoundCloud track link" placeholder="Paste a track link"><button>Add</button></form>
+        </div>
+      </div>
+      <p class="msg" id="exitNote" hidden>Leaving locally gives up host access without ending the Jam for others.</p>
+      <button class="ghost" id="localExit" hidden>Leave locally</button>
+      <p class="msg" id="note" hidden>SoundJams is unofficial. Not made by SoundCloud.</p>
+    </div>
+  </section>
+  <p class="sr" id="say" role="status"></p>
+  <div class="pill" id="pill"><svg class="edge" aria-hidden="true"><defs><linearGradient id="pillTint" x2="1" y2=".6"><stop stop-color="#302534"/><stop offset="1" stop-color="#1c1b20"/></linearGradient></defs><path id="edge"/></svg>
+    <button class="open" id="open" aria-controls="panel" aria-expanded="false"><span class="dot"></span><b>Jam</b><span class="info" id="info"></span></button>
+    <button class="hype" id="hype" title="Tap for Hype, or hold and release for Big Hype" hidden>Hype</button>
+    <button class="primary" id="start">Start Jam</button>
+    <button class="primary" id="join">Join &amp; listen</button>
+    <button class="primary" id="resync">Resync</button>
+  </div>
+</div>`;
+const $=id=>shadow.getElementById(id);
+// SoundCloud's one-key shortcuts (space, 0-9, M, L…) listen on the page and see the panel, not our field or button, as
+// the target: typing a name would seek, and Space on a focused button would pause. Keys pressed in the panel stay in it.
+for(const type of ['keydown','keypress','keyup'])shadow.addEventListener(type,e=>e.stopPropagation());
+const two=n=>String(Math.floor(n)).padStart(2,'0');
+const fmt=t=>t>=3600?Math.floor(t/3600)+':'+two(t%3600/60)+':'+two(t%60):Math.floor(t/60)+':'+two(t%60);
+const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let toastTimer;
+let arrivalTimer;
+function showArrival(m){
+  const note=$('arrival');
+  note.textContent=m.self?'You’re in sync':m.name+' is in sync';
+  clearTimeout(arrivalTimer);
+  arrivalTimer=setTimeout(()=>note.textContent='',2600);
+  if(reduceMotion.matches||document.hidden)return;
+  const ring=[{boxShadow:'0 0 0 0 #ffc9e8'},{boxShadow:'0 0 0 7px transparent'}];
+  $('pill').animate(ring,850);
+  $('faces').children[m.index]?.animate(ring,850);
+  note.animate([{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'none'}],220);
+}
+function toast(t){$('toast').textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',5000);}
+
+// Open or folded. Folding is remembered for this tab; a room opens the panel the first time you join it.
+let opened=false;
+let openSheet=null;
+const sheets={peopleSheet:'peopleToggle',roomSettings:'settingsToggle',add:'addToggle'};
+function showSheet(id){
+  openSheet=id;
+  for(const [sheet,toggle] of Object.entries(sheets)){
+    $(sheet).hidden=sheet!==id;
+    $(toggle).setAttribute('aria-expanded',String(sheet===id));
+  }
+}
+for(const [sheet,toggle] of Object.entries(sheets)){
+  $(toggle).onclick=()=>{
+    showSheet(openSheet===sheet?null:sheet);
+    if(openSheet==='add')$('url').focus();
+  };
+}
+function setOpen(v){
+  opened=v;
+  if(v)wakeServer();
+  if(!v)showSheet(null);
+  sessionStorage.setItem('jam-open',v?'1':'0');
+  render();
+}
+const dock=$('dock'),pill=$('pill'),dragHandle=$('open');
+let lastWake=-Infinity;
+function wakeServer(){
+  if(now()-lastWake<60000)return;
+  lastWake=now();
+  fetch(HEALTH,{mode:'no-cors',cache:'no-store'}).catch(()=>{});
+}
+pill.addEventListener('pointerenter',wakeServer);
+chrome.runtime?.onMessage?.addListener((message,_sender,reply)=>{
+  if(message?.type!=='open-jam-panel')return;
+  setOpen(true);
+  reply(true);
+});
+function dockOnLeft(left){
+  dock.classList.toggle('left',left);
+  localStorage.setItem('jam-dock-side',left?'left':'right');
+}
+dock.classList.toggle('left',localStorage.getItem('jam-dock-side')==='left');
+$('moveDock').onclick=()=>dockOnLeft(!dock.classList.contains('left'));
+let drag=null,suppressOpen=false;
+dragHandle.addEventListener('pointerdown',e=>{
+  suppressOpen=false;
+  if(opened||!e.isPrimary||e.button!==0)return;
+  dock.getAnimations().forEach(animation=>animation.cancel());
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,rect:pill.getBoundingClientRect(),moved:false};
+  dragHandle.setPointerCapture(e.pointerId);
+});
+dragHandle.addEventListener('pointermove',e=>{
+  if(drag?.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!drag.moved&&Math.hypot(dx,dy)<6)return;
+  drag.moved=true;
+  const {rect}=drag;
+  const x=Math.max(-rect.left,Math.min(innerWidth-rect.right,dx));
+  const y=Math.max(-rect.top,Math.min(innerHeight-rect.bottom,dy));
+  dock.classList.add('dragging');
+  dock.style.translate=x+'px '+y+'px';
+});
+function finishDrag(e){
+  if(drag?.id!==e.pointerId)return;
+  const moved=drag.moved;
+  drag=null;
+  if(!moved)return;
+  suppressOpen=true;
+  const before=pill.getBoundingClientRect();
+  dock.style.translate='';
+  dock.classList.remove('dragging');
+  if(e.type==='pointerup')dockOnLeft(e.clientX<innerWidth/2);
+  const after=pill.getBoundingClientRect();
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    dock.animate([{transform:`translate(${before.x-after.x}px,${before.y-after.y}px)`},{transform:'none'}],
+      {duration:180,easing:'ease-out'});
+  }
+}
+for(const event of ['pointerup','pointercancel','lostpointercapture'])dragHandle.addEventListener(event,finishDrag);
+dragHandle.addEventListener('click',e=>{
+  if(suppressOpen&&e.detail){e.stopImmediatePropagation();e.preventDefault();}
+},true);
+$('open').onclick=e=>{setOpen(!opened);if(opened&&e.detail===0)$('min').focus();};
+$('min').onclick=()=>{setOpen(false);$('open').focus();};
+shadow.addEventListener('keydown',e=>{
+  if(e.key!=='Escape'||!opened)return;
+  if(openSheet){
+    const toggle=sheets[openSheet];
+    showSheet(null);
+    $(toggle).focus();
+  }else{
+    setOpen(false);
+    $('open').focus();
+  }
+});
+
+const hypeButton=$('hype');
+const hypeHoldTime=1000;
+let hypeHold=null,suppressHypeClick=false;
+function beginHypeHold(input){
+  if(hypeHold||hypeButton.disabled||hypeButton.hidden)return;
+  hypeHold={input,started:performance.now()};
+  hypeButton.classList.add('charging');
+  if(!raf&&can())raf=requestAnimationFrame(flow);
+}
+function finishHypeHold(){
+  const hold=hypeHold;
+  hypeHold=null;
+  hypeButton.classList.remove('charging');
+  return hold&&performance.now()-hold.started>=hypeHoldTime;
+}
+hypeButton.onclick=e=>{
+  if(e.detail&&suppressHypeClick)return;
+  send({type:'hype'});
+};
+hypeButton.addEventListener('pointerdown',e=>{
+  if(!e.isPrimary||e.button!==0)return;
+  suppressHypeClick=false;
+  beginHypeHold(e.pointerId);
+  if(hypeHold?.input===e.pointerId)hypeButton.setPointerCapture(e.pointerId);
+});
+function insideHype(e){
+  const box=hypeButton.getBoundingClientRect();
+  return e.clientX>=box.left&&e.clientX<=box.right&&e.clientY>=box.top&&e.clientY<=box.bottom;
+}
+hypeButton.addEventListener('pointermove',e=>{
+  if(hypeHold?.input===e.pointerId&&!insideHype(e)){
+    suppressHypeClick=true;
+    finishHypeHold();
+  }
+});
+hypeButton.addEventListener('pointerup',e=>{
+  if(hypeHold?.input!==e.pointerId)return;
+  const inside=insideHype(e),big=finishHypeHold();
+  suppressHypeClick=!inside||big;
+  if(inside&&big)send({type:'hype',big:true});
+});
+hypeButton.addEventListener('contextmenu',e=>{if(hypeHold)e.preventDefault();});
+function cancelHypeHold(){
+  if(!hypeHold)return;
+  suppressHypeClick=true;
+  finishHypeHold();
+}
+for(const event of ['pointercancel','lostpointercapture','blur'])hypeButton.addEventListener(event,cancelHypeHold);
+addEventListener('blur',cancelHypeHold);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelHypeHold();});
+hypeButton.addEventListener('keydown',e=>{
+  if(e.key!==' ')return;
+  e.preventDefault();
+  if(!e.repeat)beginHypeHold('space');
+});
+hypeButton.addEventListener('keyup',e=>{
+  if(e.key!==' ')return;
+  e.preventDefault();
+  if(hypeHold?.input!=='space')return;
+  if(finishHypeHold())send({type:'hype',big:true});
+  else send({type:'hype'});
+});
+$('start').onclick=()=>{opened=sessionStorage.getItem('jam-open')!=='0';start();};
+$('join').onclick=()=>{
+  if(!online()||joined||joining)return;
+  if(supportsRoomAccess){
+    joining=true;opened=true;render();
+    send({type:'join',name:myName()});
+    return;
+  }
+  send({type:'join',name:myName()});
+  joined=true;opened=true;render();tick();refreshAvatar();
+};
+let endArmed=0; // the host's first click asks, the second (within 3 s) ends the Jam for everyone
+$('localExit').onclick=()=>{if(!online())leave();};
+$('leave').onclick=()=>{
+  if(!online()||ending)return;
+  if(host&&now()>endArmed){endArmed=now()+3000;render();setTimeout(render,3000);return;}
+  if(!host)return leave();
+  send({type:'end'});
+  // Keep the host key until the server confirms. Re-enter to check if the reply was lost.
+  ending=true;endTimer=setTimeout(reconnect,6000);render();
+};
+$('name').value=myName();
+$('name').onchange=()=>{const n=$('name').value.trim().slice(0,20);$('name').value=n;localStorage.setItem('jam-name',n);send({type:'name',name:n});renaming=false;render();};
+$('name').onblur=()=>{if(renaming){renaming=false;render();}};
+$('rename').onclick=()=>{renaming=true;render();$('name').focus();$('name').select();};
+$('resync').onclick=resync;
+let copiedTimer;
+$('copy').onclick=async()=>{
+  const link=new URL('/join/'+encodeURIComponent(room),SERVER.replace(/^ws/,'http')).href;
+  try{await navigator.clipboard.writeText(link);}catch{return toast(link);}
+  const b=$('copy');b.innerHTML=ICON.check+'<span>Copied</span>';
+  clearTimeout(copiedTimer);copiedTimer=setTimeout(()=>{b.innerHTML=ICON.link+'<span>Invite</span>';},1600);
+};
+$('add').onsubmit=e=>{
+  e.preventDefault();
+  if(!online()||ending)return toast('Try adding the track again shortly.');
+  const url=$('url').value.trim().replace('://m.soundcloud.com/','://soundcloud.com/').replace('://soundcloud.com/n/','://soundcloud.com/');
+  $('url').value='';
+  addTrack(url);
+};
+$('guestQueue').onchange=()=>send({type:'guestQueue',open:$('guestQueue').checked});
+JamRoomAccess.bind($,send);
+$('clearQueue').onclick=()=>{
+  if(confirm('Remove all upcoming tracks?'))send({type:'clearQueue'});
+};
+$('hostTarget').onchange=()=>{$('transferHost').disabled=!$('hostTarget').value;};
+$('transferHost').onclick=()=>{
+  const id=$('hostTarget').value;
+  const listener=state?.people?.find(p=>p.id===id);
+  if(listener&&confirm('Transfer host to '+listener.name+'?'))send({type:'transfer',id});
+};
+async function addTrack(url,direct=false){
+  const origin=socket,requestedRoom=room;
+  const request=pendingAdds.get(url);
+  if(!online()||ending)return toast('Try adding the track again shortly.');
+  // Ask SoundCloud's public oEmbed for the real title so the queue doesn't show the link's last part.
+  const j=await oembed(url);
+  if(room!==requestedRoom||direct&&request!==pendingAdds.get(url))return;
+  if(origin!==socket||!online()||ending){
+    if(!direct&&!$('url').value)$('url').value=url;
+    return toast('Connection changed. Try adding the track again.');
+  }
+  const artist=j?.author_name,title=j?String(j.title||'').replace(new RegExp(' by '+String(artist).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$'),''):undefined;
+  send({type:'add',url,title,artist,direct});
+}
+
+const pendingAdds=new Map();
+function trackAt(group){
+  const link=group.closest('.sound, .soundList__item, .searchList__item')?.querySelector('a.soundTitle__title');
+  const source=link||(group.closest('.listenEngagement__actions')&&document.querySelector('.fullHero')&&location);
+  if(!source||source.origin!=='https://soundcloud.com')return;
+  const path=source.pathname.replace(/^\/n\//,'/').replace(/\/$/,'');
+  if(!/^\/[\w-]+\/[\w-]+$/.test(path)||/^\/(discover|search|you)\/|\/(tracks|likes|reposts|albums|sets|popular-tracks|followers|following|comments|spotlight)$/.test(path))return;
+  return source.origin+path;
+}
+function quickAdd(button,group,url){
+  if(!joined||!online()||ending||trackAt(group)!==url||pendingAdds.has(url))return;
+  button.disabled=true;button.textContent='Adding…';
+  const timeout=setTimeout(()=>finish('Check queue'),10000);
+  function finish(label){
+    clearTimeout(timeout);
+    pendingAdds.delete(url);
+    button.textContent=label;
+    setTimeout(()=>{button.textContent='+ Jam';button.disabled=false;},2000);
+  }
+  pendingAdds.set(url,finish);
+  addTrack(url,true);
+}
+function refreshActions(){
+  frame=0;
+  for(const group of document.querySelectorAll('.soundActions .sc-button-group')){
+    const url=trackAt(group),old=group.querySelector('.soundjams-add');
+    if(old&&old.dataset.track===url)continue;
+    old?.remove();
+    if(!url)continue;
+    const b=document.createElement('button');
+    b.className='soundjams-add';b.type='button';b.dataset.track=url;
+    b.title='Add to Jam';b.textContent='+ Jam';
+    b.setAttribute('aria-label','Add '+url.split('/').pop().replaceAll('-',' ')+' to Jam');
+    b.style.cssText='float:left;background:#652453;color:white;border:0;border-radius:14px;padding:4px 10px;margin-right:8px;font:600 12px/18px system-ui;cursor:pointer;white-space:nowrap';
+    b.onclick=e=>{e.preventDefault();e.stopPropagation();quickAdd(b,group,url);};
+    group.prepend(b);
+  }
+}
+let frame=0,watching=false;
+const actions=new MutationObserver(()=>{if(!frame)frame=requestAnimationFrame(refreshActions);});
+function watchActions(enabled){
+  if(enabled===watching)return;
+  watching=enabled;
+  if(enabled){
+    actions.observe(document.body,{childList:true,subtree:true,attributeFilter:['href']});
+    refreshActions();
+  }else{
+    actions.disconnect();cancelAnimationFrame(frame);frame=0;
+    for(const finish of pendingAdds.values())finish('Disconnected');
+    document.querySelectorAll('.soundjams-add').forEach(b=>b.remove());
+  }
+}
+const oembeds=new Map();
+function oembed(url){
+  if(!oembeds.has(url))oembeds.set(url,fetch('/oembed?format=json&url='+encodeURIComponent(url)).then(r=>r.ok?r.json():null).catch(()=>null));
+  return oembeds.get(url);
+}
+let artFor=null;
+// The pill's edge gradient takes the track's colour: the artwork's average, as SoundCloud tints a track page.
+const PILL_TINT=['#302534','#1c1b20']; // default, before a track's artwork is known
+function tintPill(img){
+  const stops=$('pillTint').children;
+  try{
+    const c=document.createElement('canvas');c.width=c.height=16;
+    const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(img,0,0,16,16);
+    const d=x.getImageData(0,0,16,16).data;let r=0,g=0,b=0;
+    for(let i=0;i<d.length;i+=4){r+=d[i];g+=d[i+1];b+=d[i+2];}
+    const n=d.length/4,avg=[r,g,b].map(v=>Math.round(v/n));
+    stops[0].setAttribute('stop-color',`rgb(${avg})`);stops[1].setAttribute('stop-color',`rgb(${avg.map(v=>Math.round(v*.6))})`); // darker end keeps the text readable
+  }catch{} // the browser will not read this picture: keep the default tint
+}
+function showArt(url){
+  if(artFor===url)return;artFor=url;$('art').innerHTML=ICON.note;$('glow').replaceChildren();
+  [...$('pillTint').children].forEach((s,i)=>s.setAttribute('stop-color',PILL_TINT[i]));
+  oembed(url).then(j=>{
+    if(artFor!==url||!j?.thumbnail_url)return;
+    const img=new Image();img.alt='';img.onload=()=>{if(artFor===url){$('art').replaceChildren(img);$('glow').replaceChildren(img.cloneNode());}};img.src=j.thumbnail_url;
+    const sample=new Image();sample.crossOrigin='anonymous';sample.onload=()=>{if(artFor===url)tintPill(sample);};sample.src=j.thumbnail_url;
+  });
+}
+
+// ---------- the pill's edge spikes out with the song while a Jam plays; still when paused ----------
+// player.js sends jam:level (0..1) ~30 times a second while playing. Narrow peaks travel round the edge and shoot outward
+// on the hits (never inward: a dip would open a gap the pill's shadow does not cover). Idle: plain capsule, no loop.
+let level=0,levelAt=0,env=0,size=[0,0],raf=0,last=0,hypeAt=-1e9,boost=0,bigHype=false;
+const phase=[0,0,0],K=[11,17,23],AMP=[1,.73,.46],SPEED=[2.1,-3.3,4.7]; // spike trains round the edge, weights, rad/s
+const can=()=>$('dock').classList.contains('live')&&!document.hidden&&!reduceMotion.matches;
+function drawEdge(){
+  const charge=hypeHold&&can()?Math.min(1,(performance.now()-hypeHold.started)/hypeHoldTime):0;
+  const[w,h]=size,r=h/2-.5,L=w-h,P=2*L+2*Math.PI*r,N=Math.max(48,Math.round(P/1.6)),a=17*env+((bigHype?37:23)-17*env)*boost*boost+12*charge,pts=[];
+  if(!w)return;
+  for(let i=0;i<N;i++){
+    let s=i*P/N,x=h/2,ang; // walk the capsule: top edge, right cap, bottom edge, left cap
+    if(s<L){x+=s;ang=-Math.PI/2}else if((s-=L)<Math.PI*r){x+=L;ang=s/r-Math.PI/2}else if((s-=Math.PI*r)<L){x+=L-s;ang=Math.PI/2}else ang=(s-L)/r+Math.PI/2;
+    // Take the taller crest where waves overlap. Adding and clipping flattens the tips.
+    let spike=0;
+    for(let k=0;k<3;k++){
+      const wave=K[k]*2*Math.PI*i/N+phase[k];
+      const crest=Math.max(0,Math.cos(wave))**8;
+      spike=Math.max(spike,AMP[k]*crest*(1-.85*Math.abs(Math.sin(wave))));
+    }
+    const d=r+a*(.04+.96*spike);pts.push(x+d*Math.cos(ang),h/2+d*Math.sin(ang));
+  }
+  let path='M';for(let i=0;i<pts.length;i+=2)path+=pts[i].toFixed(1)+','+pts[i+1].toFixed(1)+'L'; // straight segments keep the tips sharp
+  $('edge').setAttribute('d',path.slice(0,-1)+'Z');
+}
+function flow(t){
+  const dt=last?Math.min(100,t-last):16;
+  if(dt<15){raf=requestAnimationFrame(flow);return;} // 60 fps cap: spikes need it, and an update costs ~0.1 ms
+  last=t;
+  const on=can()&&performance.now()-levelAt<500,goal=on?Math.sqrt(level):0;
+  boost=Math.max(0,1-(performance.now()-hypeAt)/(bigHype?1250:900));
+  env+=(goal-env)*(1-Math.exp(-dt/(!on?100:goal>env?18:145))); // snaps out on a hit, falls back fast; off: settles within ~400 ms
+  for(let k=0;k<3;k++)phase[k]+=SPEED[k]*(.4+env+2*boost)*dt/1000; // louder moves faster
+  if(!on&&env<.01&&!boost&&!(hypeHold&&can())){env=0;raf=last=0;}else raf=requestAnimationFrame(flow);
+  drawEdge();
+}
+// Mastered songs sit around 0.6-0.8 most of the time, so loudness alone barely moves: the spikes come mostly from how far
+// the song just rose above its own recent average (the hits), on top of a little of the loudness itself.
+let avg=0;
+addEventListener('jam:level',e=>{const v=+e.detail||0;avg+=(v-avg)*.08;level=Math.min(1,Math.max(0,(v-.32)*.72+(v-avg)*12));levelAt=performance.now();if(!raf&&level&&can())raf=requestAnimationFrame(flow);});
+// Hype from anyone in the room: every pill bursts, and nobody is named. Reduced motion: the pill says "Hype!" instead.
+let hypeUntil=0,hypeTimer;
+reduceMotion.addEventListener('change',()=>{
+  if(reduceMotion.matches){
+    cancelAnimationFrame(raf);raf=last=env=boost=0;hypeAt=-1e9;
+    for(const animation of $('pill').getAnimations())animation.cancel();
+    drawEdge();
+  }
+  renderStatus();
+});
+function hype(big){
+  // Keep the focused queue button in place during the burst and when it ends.
+  bigHype=big;
+  hypeUntil=now()+2000;renderStatus();
+  clearTimeout(hypeTimer);hypeTimer=setTimeout(renderStatus,2050);
+  if(reduceMotion.matches||document.hidden)return;
+  hypeAt=performance.now();if(!raf)raf=requestAnimationFrame(flow);
+  $('pill').animate([{boxShadow:'0 0 0 0 rgba(242,48,75,.6),0 10px 30px rgba(0,0,0,.5)'},{boxShadow:'0 0 0 16px rgba(242,48,75,0),0 10px 30px rgba(0,0,0,.5)'}],{duration:800,easing:'ease-out'});
+}
+new ResizeObserver(([e])=>{size=[e.borderBoxSize[0].inlineSize,e.borderBoxSize[0].blockSize];drawEdge();}).observe($('pill'));
+
+const waking=()=>now()-connectSince>4000;
+function render(){
+  dock.classList.toggle('expanded',opened);
+  const canQueue=host||state?.guestQueueOpen!==false;
+  const live=!!(state&&joined);
+  const offline=!!state&&!online();
+  const showReconnect=offline&&reconnectSince!==null&&now()-reconnectSince>=2000;
+  watchActions(!!state&&joined&&online()&&!ending&&canQueue);
+  $('roomControls').hidden=!state||!host||!online()||ending;
+  $('queueControls').hidden=$('roomControls').hidden;
+  $('queuePaused').hidden=state?.guestQueueOpen!==false;
+  for(const id of ['copy','peopleToggle','settingsToggle'])$(id).hidden=!live;
+  $('addToggle').hidden=!canQueue;
+  if(!live||(openSheet==='add'&&!canQueue))showSheet(null);
+  $('url').disabled=$('add').querySelector('button').disabled=!canQueue||offline||ending;
+  $('url').placeholder=canQueue?'Paste a soundcloud.com track link':'Guest queueing is paused';
+  const out=live&&(showReconnect||ending||!state.hostOnline||detached||waitingForHost||!!stuck);
+  dock.classList.toggle('warn',out);
+  dock.classList.toggle('live',!!(live&&!out&&state.playing));
+  $('msg').hidden=live&&!out&&!signinBox&&!loadFailed;
+  $('start').hidden=active||outdated;
+  $('join').hidden=!(state&&!joined);
+  $('resync').hidden=!live||host||!detached;
+  $('hype').hidden=!live||(!host&&detached);
+  $('panel').hidden=!opened;
+  $('open').setAttribute('aria-expanded',String(opened));
+  $('open').setAttribute('aria-label',(opened?'Fold':'Open')+' the Jam panel');
+  $('live').hidden=!live;$('note').hidden=live;
+  $('msg').textContent=
+    outdated?'Jam was updated. Reload this page to keep listening.':
+    !active?'Listen to this track with friends, in sync.':
+    showReconnect?'Reconnecting…':
+    ending?'Ending the Jam…':
+    !state?(socket?(waking()?'Waking up the Jam server. This can take a minute.':'Connecting…'):'Reconnecting…'):
+    !joined?'You’re invited to listen to '+state.track.title+'.':
+    !state.hostOnline?'The host disconnected. Paused.':
+    host?(stuck?'Press play on SoundCloud to start the next track for everyone.':state.playing?'You’re hosting.':'Paused for everyone.'):
+    signinBox?'Close SoundCloud’s sign-in box to start listening.':
+    loadFailed?'Couldn’t open the host’s track. Press Resync to try again.':
+    detached?'You paused or moved. Press Resync to rejoin.':
+    waitingForHost?'Waiting for the host’s next track…':
+    !state.playing?'The host paused.':
+    'Listening with the host.';
+  renderStatus();
+  $('localExit').hidden=!offline;
+  $('exitNote').hidden=!offline||!host;
+  if(!state)return;
+  for(const b of shadow.querySelectorAll('#join,#hype,#resync,#live button:not(#moveDock),#name'))b.disabled=offline||ending;
+  $('join').disabled=offline||ending||joining;
+  renderRoom();
+  $('add').querySelector('button').disabled=!canQueue||offline||ending;
+  if(hypeButton.hidden||hypeButton.disabled)cancelHypeHold();
+}
+function renderStatus(){
+  const hyped=state&&online()&&!ending&&joined&&now()<hypeUntil;
+  const reaction=bigHype?'Big Hype!':'Hype!';
+  const said=hyped?reaction:$('msg').textContent; // screen readers hear the hype too
+  if($('say').textContent!==said)$('say').textContent=said;
+  $('info').textContent=
+    hyped&&reduceMotion.matches?reaction:
+    outdated?'Reload this page':
+    !active?'Listen together':
+    state&&!online()&&reconnectSince!==null&&now()-reconnectSince>=2000?'Reconnecting…':
+    ending?'Ending…':
+    !state?(socket?(waking()?'Waking server…':'Connecting…'):'Reconnecting…'):
+    !joined?'You’re invited':
+    !state.hostOnline?'Host offline':
+    signinBox&&!host?'Close sign-in box':
+    stuck&&host?'Press play':
+    detached?'Out of sync':
+    waitingForHost?'Up next soon':
+    !state.playing?(host?'Paused':'Host paused'):
+    state.listeners+' listening';
+}
+// Keep loaded images across playback updates. A failed photo stays a silhouette.
+let renderedFaces=null;
+function renderFaces(people){
+  const faces=$('faces'),visible=people.slice(0,4),key=JSON.stringify(visible);
+  if(key===renderedFaces)return;
+  renderedFaces=key;
+  faces.replaceChildren();faces.hidden=!visible.length;
+  for(const p of visible){
+    const badge=document.createElement('span');badge.title=p.name;
+    if(validAvatar(p.avatar)){
+      badge.innerHTML=ICON.person;
+      if(p.avatar!=='default'){
+        const img=new Image();img.alt=p.name+'’s SoundCloud photo';img.referrerPolicy='no-referrer';
+        img.onload=()=>badge.replaceChildren(img);
+        img.src='https://i1.sndcdn.com/'+p.avatar;
+      }
+    }else{
+      badge.setAttribute('aria-hidden','true');
+      badge.textContent=Array.from(p.name)[0]?.toUpperCase()||'?';
+    }
+    faces.append(badge);
+  }
+}
+let renderedQueue=null;
+function renderRoom(){
+  $('name').placeholder=host?'Host':'Guest';
+  const named=!!myName()&&!renaming;$('nameRow').hidden=named;$('named').hidden=!named;$('myname').textContent=myName();
+  $('leave').textContent=!host?'Leave':ending?'Ending…':now()<endArmed?'End for everyone?':'End Jam';
+  const ppl=$('people'),people=JamRoomAccess.people(state.people||[]);
+  const target=$('hostTarget');
+  const candidates=host?people.filter(p=>p.id&&!p.host):[];
+  const signature=JSON.stringify(candidates.map(p=>[p.id,p.name]));
+  if(target.dataset.candidates!==signature){
+    const selected=target.value;
+    target.replaceChildren(new Option('Choose a listener',''),...candidates.map(p=>new Option(p.name,p.id)));
+    target.value=candidates.some(p=>p.id===selected)?selected:'';
+    target.dataset.candidates=signature;
+  }
+  $('transferHost').disabled=!target.value||!online()||ending;
+  JamRoomAccess.render($,people,host,online()&&!ending,state.locked===true);
+  $('guestQueue').checked=state.guestQueueOpen!==false;
+  $('clearQueue').hidden=!state.queue.length;
+  $('clearQueue').disabled=!state.queue.length||!online()||ending;
+  if(joined)renderFaces(people);
+  if(people.length<2)ppl.textContent='Just you so far.';
+  else{
+    ppl.replaceChildren('With ');
+    people.slice(0,4).forEach((p,i)=>{
+      if(i)ppl.append(i===people.length-1?' and ':', ');
+      const b=document.createElement('b');b.textContent=p.name;ppl.append(b);if(p.host&&p.name!=='Host')ppl.append(' (host)');
+    });
+    if(people.length>4)ppl.append(' and '+(people.length-4)+' more');
+  }
+  $('title').title=$('title').textContent=state.track.title;$('artist').textContent=state.track.artist;showArt(state.track.url);
+  $('trackCredit').hidden=!state.track.addedBy;
+  $('trackCredit').textContent=state.track.addedBy?'Added by '+state.track.addedBy:'';
+  $('dur').textContent=state.track.duration?fmt(state.track.duration):'';
+  // Status updates (including the delayed waking check) must not steal keyboard focus.
+  const key=[host,state.guestQueueOpen,...state.queue.map(t=>t.id)].join('/');
+  if(key===renderedQueue)return;
+  renderedQueue=key;
+  const q=$('queue');q.replaceChildren();
+  $('qcount').textContent=state.queue.length?String(state.queue.length):'';
+  state.queue.forEach((t,index)=>{
+    const li=document.createElement('li'),span=document.createElement('span'),by=document.createElement('small');
+    span.className='t';span.title=t.title+' — '+t.artist;span.textContent=t.title;by.textContent=t.artist;span.append(by);li.append(span);
+    if(t.addedBy){
+      const credit=document.createElement('small');
+      credit.textContent='Added by '+t.addedBy;
+      span.title+='\n'+credit.textContent;
+      span.append(credit);
+    }
+    if(host){const b=document.createElement('button');b.innerHTML=ICON.play+'<span>Play</span>';b.setAttribute('aria-label','Play '+t.title+' now');
+      b.onclick=()=>next(t,index);
+      const x=document.createElement('button');x.className='icon';x.innerHTML=ICON.remove;x.setAttribute('aria-label','Remove '+t.title+' from the queue');
+      x.onclick=()=>send({type:'remove',id:t.id});li.append(b,x);}
+    q.append(li);
+  });
+  if(!state.queue.length){const li=document.createElement('li');li.className='empty';li.textContent='Queue is empty';q.append(li);}
+}
+setInterval(()=>{
+  if(!state||!opened||!online())return;
+  const p=JamSync.expected(state,now(),offset);
+  $('fill').style.width=Math.min(100,100*p/(state.track.duration||1))+'%';$('pos').textContent=fmt(p);
+},250);
+setInterval(tick,1000);
+setInterval(()=>{
+  // A dropped network can leave the socket looking open: a ping still unanswered 10 s later means start over.
+  // (Not "no pong for N s": Chrome runs timers in silent background tabs only once a minute.)
+  if(socket?.readyState===1&&lastPing>lastPong&&now()-lastPing>10000)return reconnect();
+  if(socket?.readyState===1){lastPing=now();send({type:'ping',sent:lastPing});}
+},15000);
+// After the extension is updated or removed, this tab keeps running the old copy, still in the room (Chrome doesn't put the new
+// copy into open tabs). Step out, keeping the room in the address and the tab's storage, so a reload rejoins with the new one.
+setInterval(()=>{
+  if(outdated||chrome.runtime?.id)return;
+  if(joined)player('pause'); // its sound would double the same room playing in an updated tab
+  outdated=true;active=false;const s=socket;socket=null;s?.close();state=null;resetPlayback();render();
+},2000);
+addEventListener('hashchange',()=>{const r=roomFromHash();if(r&&r!==room){leave();enterRoom(r);}});
+
+document.documentElement.append(rootEl);
+const initial=roomFromHash()||sessionStorage.getItem('jam-room');
+opened=sessionStorage.getItem('jam-open')==='1'||(!!initial&&sessionStorage.getItem('jam-open')!=='0');
+if(initial)enterRoom(initial);else render();
+})();

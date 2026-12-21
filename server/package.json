@@ -1,0 +1,16 @@
+{
+  "name": "soundcloud-jam-server",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Room server for the SoundCloud Jam browser extension",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {"node": ">=22"},
+  "dependencies": {
+    "ws": "^8.23.0"
+  }
+}

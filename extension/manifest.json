@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "SoundJams",
+  "version": "0.4.5",
+  "description": "Listen to SoundCloud tracks with friends, in sync. Unofficial: not made by or affiliated with SoundCloud.",
+  "icons": {"16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png"},
+  "action": {"default_title": "Open SoundJams"},
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [
+    {
+      "matches": ["https://soundcloud.com/*"],
+      "js": ["content/player.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://soundcloud.com/*"],
+      "js": ["content/sync.js", "content/room-access.js", "content/jam.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
