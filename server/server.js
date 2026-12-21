@@ -69,7 +69,7 @@ details a{background:none;padding:0;text-decoration:underline}
 ${target?`<p>${description}</p><a href="${target.href}">Open Jam on SoundCloud</a>
 <p>On a phone? Open this link on a computer to join.</p>
 <details><summary>Need to install SoundJams?</summary>
-<ol><li>Download and unzip the <a href="https://github.com/INSWID20/soundcloud-jam-extension/archive/refs/heads/main.zip" target="_blank" rel="noopener">SoundJams ZIP</a>.</li>
+<ol><li>Download and unzip the <a href="https://github.com/INSWID20/SoundJams-extension/archive/refs/heads/main.zip" target="_blank" rel="noopener">SoundJams ZIP</a>.</li>
 <li>In Chrome, Edge, or Brave, open Extensions, turn on Developer mode, then choose Load unpacked and select the extracted <code>extension</code> folder.</li>
 <li>Return to this invite and select Open Jam on SoundCloud.</li></ol></details>`:'<p>This Jam has ended. Ask the host for a new invite.</p>'}
 </main></body></html>`);

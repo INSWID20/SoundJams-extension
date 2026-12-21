@@ -43,6 +43,6 @@ Anyone with the invite link can connect and receive the tracks, queue, names and
 
 ## Contact
 
-Questions or deletion requests: open an issue at https://github.com/INSWID20/soundcloud-jam-extension/issues. Because rooms live only in memory and expire within minutes, there is normally nothing left to delete.
+Questions or deletion requests: open an issue at https://github.com/INSWID20/SoundJams-extension/issues. Because rooms live only in memory and expire within minutes, there is normally nothing left to delete.
 
 Last updated: December 2026.
