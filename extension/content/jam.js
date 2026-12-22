@@ -75,6 +75,31 @@ function next(track,index){
 }
 const myName=()=>localStorage.getItem('jam-name')||'';
 
+// Chat is end-to-end encrypted (AES-GCM). The key travels only in the invite link's #fragment, so the room server
+// never has it. It does not protect against SoundCloud's own page, which can see the address the link is opened at.
+let keyText=null,chatKey=null;
+const opened_=new Map(); // ciphertext -> readable text, or null
+const b64=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+// One line, at most 200 characters, no control or text-direction characters. Runs on both ends: a sender can be anyone.
+const cleanText=v=>Array.from(v.slice(0,2000).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,'').replace(/(\p{M}{2})\p{M}+/gu,'$1').trim()).slice(0,200).join('');
+function useKey(text){
+  if(text===keyText)return;
+  keyText=text;opened_.clear();
+  chatKey=text?crypto.subtle.importKey('raw',unb64(text),'AES-GCM',false,['encrypt','decrypt']).catch(()=>null):null;
+}
+async function seal(text){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const sealed=await crypto.subtle.encrypt({name:'AES-GCM',iv},await chatKey,new TextEncoder().encode(text));
+  return b64(new Uint8Array([...iv,...new Uint8Array(sealed)]));
+}
+async function unseal(data){
+  try{
+    const bytes=unb64(data);
+    return cleanText(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},await chatKey,bytes.slice(12))));
+  }catch{return null;}
+}
+
 // Guests connect for the invitation preview before joining. Only share after Join.
 let lastAvatar=null,checkingAvatar=null;
 async function refreshAvatar(){
@@ -176,6 +201,7 @@ function onMessage(m){
   }
   if(m.type==='welcome'){
     const previous=room;
+    me=m.me||null;
     entered=true;room=m.room;host=m.host;restoreToken=m.restore||null;if(host)joined=true;
     supportsRoomAccess=m.roomAccess===true;
     if(m.resume){
@@ -191,6 +217,10 @@ function onMessage(m){
     if(m.key)sessionStorage.setItem('jam-key-'+room,m.key);
     else sessionStorage.removeItem('jam-key-'+room);
     sessionStorage.setItem('jam-room',room);
+    // A host makes the key; a refreshed invite keeps it under the new room code.
+    useKey(sessionStorage.getItem('jam-chatkey-'+room)||keyText||(host?b64(crypto.getRandomValues(new Uint8Array(16))):null));
+    if(previous&&previous!==room)sessionStorage.removeItem('jam-chatkey-'+previous);
+    if(keyText)sessionStorage.setItem('jam-chatkey-'+room,keyText);
     if(roomFromHash()!==room)history.replaceState(history.state,'',location.pathname+location.search+'#jam='+room);
     render();return;
   }
@@ -219,15 +249,24 @@ function onMessage(m){
 }
 // The free server sleeps when idle and takes up to a minute to wake: say so after a few seconds.
 function begin(){connectSince=now();setTimeout(render,4100);connect();render();}
-function start(){active=true;room=null;begin();}
-function enterRoom(id){active=true;room=id;begin();}
+function start(){active=true;room=null;useKey(null);begin();}
+function enterRoom(id){
+  active=true;room=id;
+  // Take the chat key out of the address bar once read.
+  const key=/[#&]k=([\w-]{22})(?:&|$)/.exec(location.hash)?.[1];
+  if(key){sessionStorage.setItem('jam-chatkey-'+id,key);history.replaceState(history.state,'',location.pathname+location.search+'#jam='+id);}
+  useKey(sessionStorage.getItem('jam-chatkey-'+id));
+  begin();
+}
 function leave(){
   cancelHypeHold();
+  heard=null;seen=0;tab='music';renderedChat='';$('messages').replaceChildren();$('chatText').value='';
   active=false;const s=socket;socket=null;s?.close();
   ready=ending=false;lastAvatar=null;clearTimeout(endTimer);
   reconnectSince=null;clearTimeout(reconnectNotice);retryDelay=1500;resumeToken=restoreToken=restoring=goneSince=null;supportsRoomAccess=joining=false;
   $('faces').replaceChildren();renderedFaces=null;
-  if(room){sessionStorage.removeItem('jam-room');sessionStorage.removeItem('jam-key-'+room);sessionStorage.removeItem('jam-resume-'+room);sessionStorage.removeItem('jam-synced');}
+  if(room){sessionStorage.removeItem('jam-room');sessionStorage.removeItem('jam-key-'+room);sessionStorage.removeItem('jam-resume-'+room);sessionStorage.removeItem('jam-synced');sessionStorage.removeItem('jam-chatkey-'+room);}
+  useKey(null);
   clearTimeout(arrivalTimer);$('arrival').textContent='';
   room=state=null;host=joined=detached=loadFailed=false;
   takingHost=false;
@@ -374,9 +413,10 @@ function resync(){detached=waitingForHost=wasPlaying=loadFailed=false;render();t
 // A quiet dark panel over SoundCloud's dark page; the pill's edge is the one moving part. The pill below it always shows
 // the one next action (Start, Join, Resync) and Hype in a Jam; the panel above it opens for the track and queue.
 const rootEl=document.createElement('div');rootEl.id='jam-extension-root';
-const shadow=rootEl.attachShadow({mode:'open'});
+const shadow=rootEl.attachShadow({mode:'closed'}) // the page's scripts can't read the panel, chat included;
 const icon=d=>`<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON={
+  send:icon('<path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2"/>'),
   person:icon('<circle cx="8" cy="5" r="2.7"/><path d="M2.5 14c0-5.5 11-5.5 11 0"/>'),
   fold:icon('<path d="M4 6l4 4 4-4"/>'),
   link:icon('<path d="M6.5 9.5l3-3"/><path d="M7.5 4.5l1-1a2.8 2.8 0 014 4l-1 1"/><path d="M8.5 11.5l-1 1a2.8 2.8 0 01-4-4l1-1"/>'),
@@ -432,9 +472,35 @@ header .msg{flex:1;overflow-wrap:anywhere;color:var(--text);font-weight:500}
 .art img{width:100%;height:100%;object-fit:cover;display:block}
 .meta{min-width:0}.meta p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .title{font-weight:650;font-size:18px;letter-spacing:-.025em}.artist{color:#d2cdd7;font-size:12.5px}
+.meta a{color:inherit;text-decoration:none}.meta a[href]:hover{text-decoration:underline}.meta a:focus-visible{outline:2px solid var(--live);outline-offset:-2px}
 
 .rail{height:4px;border-radius:2px;background:#3A3A3C;overflow:hidden}
 .fill{height:100%;width:0;background:var(--text);border-radius:2px}
+#music{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.tabs{display:flex;gap:18px;border-bottom:1px solid var(--line)}
+.tabs button{height:30px;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--faint);font-size:13px;font-weight:600}
+.tabs button[aria-pressed=true]{color:var(--text);border-bottom-color:var(--live)}
+#unread{width:7px;height:7px;border-radius:50%;background:var(--live)}
+#messages{display:flex;flex-direction:column;gap:2px;height:270px;max-height:36dvh;margin:0 -4px 0 0;padding-right:4px}
+#messages li{flex:none;align-items:flex-end;gap:8px;min-height:0;padding:0}
+#messages li:first-child{margin-top:auto}
+#messages li.first:not(:first-child){margin-top:10px}
+#messages .listener-avatar{width:26px;height:26px;font-size:11px}
+#messages li:not(.last) .listener-avatar{visibility:hidden}
+#messages div{min-width:0;max-width:78%}
+#messages small{display:block;margin:0 0 3px 10px;color:var(--faint);font-size:11px}
+#messages p{width:fit-content;max-width:100%;padding:7px 11px;border-radius:15px;background:var(--raise);font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+#messages li.mine{justify-content:flex-end}#messages li.mine p{margin-left:auto;background:#5a3552;color:#fff0f6}
+#messages li.empty{margin:auto;font-size:12.5px}
+#messages .del{flex:none;width:22px;height:22px;border-radius:11px;opacity:0}
+#messages li:hover .del,#messages .del:focus-visible{opacity:1}
+#messages .host-label{padding:1px 5px;font-size:10px}
+#chatForm{position:relative;margin-top:10px}
+#chatText{height:38px;padding:0 44px 0 14px;border-radius:19px}
+#chatText:focus-visible{outline:0;border-color:#8d5a80}
+#chatForm button{position:absolute;right:4px;top:4px;width:30px;height:30px;padding:0;border-radius:15px;background:var(--text);color:#111}
+#chatForm button:hover{background:#fff}
+#chatText:placeholder-shown+button{background:transparent;color:var(--faint)}
 .queue-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .queue-head h4{gap:8px;color:var(--text);font-size:13px}
 .queue-head button{height:28px}
@@ -542,7 +608,21 @@ footer small{flex-basis:100%;margin-top:8px;color:var(--faint);font-size:11px}
   ol{max-height:90px}
   #roomFooter{padding-top:6px;padding-bottom:6px}
   .room-menu label{min-height:36px}.room-menu button{min-height:28px}
+  #messages{height:200px}
   .room:has(#roomSettings:not([hidden]),#peopleSheet:not([hidden])) :is(.now,.now+div){display:none}
+}
+
+/* No room beside the 1240px column (260px + inset each side, plus scrollbar): fold to a corner button. Join and Resync keep the full pill. */
+@media(max-width:1838px){
+  .dock:not(.expanded):not(:has(#join:not([hidden]),#resync:not([hidden]))){
+    right:4px;pointer-events:none;
+    &.left{left:4px;right:auto}
+    &>*{pointer-events:auto}
+    .pill{width:48px;align-self:flex-end;padding:0}
+    &.left .pill{align-self:flex-start}
+    .open{justify-content:center;padding:0;gap:4px;height:48px;border-radius:24px}
+    .info,.hype,#start{display:none}
+  }
 }
 
 @media(prefers-reduced-motion:reduce){
@@ -580,17 +660,23 @@ footer small{flex-basis:100%;margin-top:8px;color:var(--faint);font-size:11px}
             <label><span>Lock Jam<small>No one new can join</small></span><input id="lockJam" type="checkbox" role="switch" aria-label="Lock Jam"></label>
             <label><span>Guests can add tracks<small>Let listeners fill the queue</small></span><input id="guestQueue" type="checkbox" role="switch" aria-label="Let guests add tracks"></label>
             <button id="clearQueue" type="button">Clear queue</button>
+            <button id="clearChat" type="button">Clear chat</button>
           </div>
           <button id="moveDock" type="button">Move to other side</button>
           <small>SoundJams · unofficial · v${chrome.runtime.getManifest().version}</small>
         </div>
-        <div class="now"><div class="art" id="art">${ICON.note}</div><div class="meta"><p class="title" id="title"></p><p class="artist" id="artist"></p><p id="trackCredit" hidden></p></div></div>
+        <div class="tabs" id="tabs" hidden><button id="tabMusic" type="button" aria-pressed="true">Music</button><button id="tabChat" type="button" aria-pressed="false">Chat<i id="unread" hidden></i></button></div>
+        <div id="chat" hidden><ol id="messages" role="log" aria-label="Jam chat"></ol>
+          <form id="chatForm"><input id="chatText" required maxlength="200" autocomplete="off" aria-label="Message the Jam" placeholder="Message the Jam"><button aria-label="Send" title="Send">${ICON.send}</button></form></div>
+        <div id="music">
+        <div class="now"><div class="art" id="art">${ICON.note}</div><div class="meta"><p class="title"><a id="title"></a></p><p class="artist"><a id="artist"></a></p><p id="trackCredit" hidden></p></div></div>
         <div aria-hidden="true"><div class="rail"><div class="fill" id="fill"></div></div>
           <div class="sr"><span id="pos">0:00</span><span id="dur"></span></div></div>
         <div class="queue-section"><div class="queue-head"><h4>Up next <span id="qcount"></span></h4><button class="ghost" id="addToggle" type="button" aria-controls="add" aria-expanded="false">+ Add</button></div>
         <p id="queuePaused" hidden>Guest queueing paused</p>
         <ol id="queue"></ol>
           <div id="add" hidden><button class="ghost" id="addCurrent" type="button" hidden>Add this track to Jam</button><form id="addForm"><input id="url" type="url" required aria-label="SoundCloud track link" placeholder="Paste a track link"><button>Add</button></form></div>
+        </div>
         </div>
       </div>
       <p class="msg" id="exitNote" hidden>Leaving locally gives up host access without ending the Jam for others.</p>
@@ -656,6 +742,7 @@ function setOpen(v){
   if(!v){showSheet(null);welcomed();}
   sessionStorage.setItem('jam-open',v?'1':'0');
   render();
+  if(v&&tab==='chat')$('messages').scrollTop=$('messages').scrollHeight;
 }
 const dock=$('dock'),pill=$('pill'),dragHandle=$('open');
 let lastWake=-Infinity;
@@ -823,7 +910,7 @@ $('name').onblur=()=>{if(renaming){renaming=false;render();}};
 $('rename').onclick=()=>{renaming=true;render();$('name').focus();$('name').select();};
 $('resync').onclick=resync;
 let copiedTimer;
-function inviteLink(){const invite=new URL(state.track.url);invite.hash='jam='+room;return invite.href;}
+function inviteLink(){const invite=new URL(state.track.url);invite.hash='jam='+room+(keyText?'&k='+keyText:'');return invite.href;}
 $('copy').onclick=async()=>{
   if(!state||!room)return;
   const link=inviteLink();
@@ -1033,7 +1120,7 @@ function render(){
   $('localExit').hidden=!offline;
   $('exitNote').hidden=!offline||!host;
   if(!state)return;
-  for(const b of shadow.querySelectorAll('#join,#hype,#resync,#live button:not(#moveDock),#name'))b.disabled=offline||ending;
+  for(const b of shadow.querySelectorAll('#join,#hype,#resync,#live button:not(#moveDock,.tabs button),#name'))b.disabled=offline||ending;
   $('join').disabled=offline||ending||joining;
   renderRoom();
   $('addCurrent').disabled=offline||ending||pendingAdds.has(JamTrackActions.currentUrl())||addFeedback.has(JamTrackActions.currentUrl());
@@ -1076,8 +1163,97 @@ function renderFaces(people){
     faces.append(badge);
   }
 }
+// Song and artist open their pages. SoundCloud's own link switches page without stopping the music; with none on screen,
+// use a new tab, because a reload would cut playback.
+function linkTrack(url){
+  const track=JamTrackActions.trackUrl(url);
+  for(const [id,href] of [['title',track],['artist',track?.replace(/\/[^/]+$/,'')]]){
+    if(href)$(id).href=href;else $(id).removeAttribute('href');
+  }
+}
+for(const id of ['title','artist'])$(id).onclick=e=>{
+  const href=$(id).getAttribute('href');
+  if(!href||e.ctrlKey||e.metaKey||e.shiftKey)return;
+  e.preventDefault();
+  const path=new URL(href).pathname;
+  const own=[...document.querySelectorAll('a[href]')].find(a=>a.origin===location.origin&&a.pathname.replace(/^\/n(?=\/)/,'')===path);
+  if(own)own.click();else window.open(href,'_blank','noopener');
+};
+// Text chat, in its own tab. An older server sends no list, so there are no tabs.
+let opening=false,renderedChat='',heard=null,seen=0,tab='music',me=null,sentAt=0;
+function showTab(name){
+  tab=name;showSheet(null);render();
+  if(name==='chat'){$('messages').scrollTop=$('messages').scrollHeight;$('chatText').focus();}
+}
+$('tabMusic').onclick=()=>showTab('music');$('tabChat').onclick=()=>showTab('chat');
+function renderChat(){
+  $('tabs').hidden=!state.chat;
+  const chatting=!!state.chat&&tab==='chat';
+  $('chat').hidden=!chatting;$('music').hidden=chatting;
+  $('tabMusic').setAttribute('aria-pressed',String(!chatting));$('tabChat').setAttribute('aria-pressed',String(chatting));
+  const sealed=state.chat||[];
+  $('chatText').disabled=$('chatForm').querySelector('button').disabled=!keyText;
+  $('chatText').placeholder=keyText?'Message the Jam':'To chat, join from the Invite link';
+  const unread=sealed.filter(m=>!opened_.has(m.text));
+  if(unread.length){
+    if(!opening){opening=true;Promise.all(unread.map(async m=>opened_.set(m.text,await unseal(m.text)))).then(()=>{opening=false;if(state)render();});}
+    return;
+  }
+  const chat=sealed.map(m=>({...m,text:opened_.get(m.text)||'Can’t read this message.'}));
+  const key=JSON.stringify([host,chat]),last=chat.at(-1)?.n||0;
+  // The history you get when joining is not unread.
+  if(heard===null&&state.chat||chatting&&opened)seen=last;
+  seen=Math.min(seen,last); // a restarted server numbers its messages from 1 again
+  $('unread').hidden=last<=seen;
+  $('tabChat').setAttribute('aria-label',last>seen?'Chat, new messages':'Chat');
+  $('clearChat').hidden=!chat.length;
+  if(key===renderedChat)return;
+  renderedChat=key;
+  const list=$('messages'),atEnd=list.scrollHeight-list.scrollTop-list.clientHeight<24;
+  // Your own messages sit on the right; a run from one person shows their name once and their picture at its end.
+  const sender=m=>m&&(m.from||m.name);
+  list.replaceChildren(...chat.map((m,i)=>{
+    const li=document.createElement('li'),words=document.createElement('div'),text=document.createElement('p');
+    const mine=!!me&&m.from===me,first=sender(chat[i-1])!==sender(m),last=sender(chat[i+1])!==sender(m);
+    li.className=[mine&&'mine',first&&'first',last&&'last'].filter(Boolean).join(' ');
+    const face=document.createElement('span');face.className='listener-avatar';face.setAttribute('aria-hidden','true');
+    JamRoomAccess.photo(face,m,ICON.person);
+    if(first){
+      const who=document.createElement('small');who.textContent=m.name;if(mine)who.className='sr';
+      // A separate badge, not part of the name, so a guest can't type their way into looking like the host.
+      if(m.host){const badge=document.createElement('span');badge.className='host-label';badge.textContent='Host';who.append(' ',badge);}
+      words.append(who);
+    }
+    text.textContent=m.text;words.append(text);li.append(...(mine?[words,face]:[face,words]));
+    if(host){
+      const x=document.createElement('button');x.type='button';x.className='icon del';x.innerHTML=ICON.remove;
+      x.setAttribute('aria-label','Delete message from '+m.name);x.title='Delete message';
+      x.onclick=()=>send({type:'deleteChat',n:m.n});
+      mine?li.prepend(x):li.append(x);
+    }
+    return li;
+  }));
+  if(!chat.length){const li=document.createElement('li');li.className='empty';li.textContent='Say something to the Jam';list.append(li);}
+  if(atEnd)list.scrollTop=list.scrollHeight;
+  // Folded: show a new message above the pill.
+  if(heard!==null&&last>heard&&!opened&&joined){
+    const m=chat.at(-1);$('arrival').textContent=m.name+': '+m.text;
+    clearTimeout(arrivalTimer);arrivalTimer=setTimeout(()=>$('arrival').textContent='',5000);
+  }
+  if(state.chat)heard=last;
+}
+$('chatForm').onsubmit=async e=>{
+  e.preventDefault();
+  const text=cleanText($('chatText').value),key=keyText;
+  if(!text||!key||!online()||ending||now()-sentAt<1100)return; // the server takes one a second: keep the text
+  sentAt=now();$('chatText').value='';
+  const sealed=await seal(text);
+  if(key===keyText)send({type:'chat',text:sealed});
+};
+$('clearChat').onclick=()=>send({type:'clearChat'});
 let renderedQueue=null;
 function renderRoom(){
+  renderChat();
   $('name').placeholder=host?'Host':'Guest';
   const named=!!myName()&&!renaming;$('nameRow').hidden=named;$('named').hidden=!named;$('myname').textContent=myName();
   $('leave').textContent=!host?'Leave Jam':ending?'Ending…':now()<endArmed?'End for everyone?':'End Jam';
@@ -1087,7 +1263,7 @@ function renderRoom(){
   $('clearQueue').hidden=!state.queue.length;
   $('clearQueue').disabled=!state.queue.length||!online()||ending;
   if(joined)renderFaces(people);
-  $('title').title=$('title').textContent=state.track.title;$('artist').textContent=state.track.artist;showArt(state.track.url);
+  $('title').title=$('title').textContent=state.track.title;$('artist').textContent=state.track.artist;linkTrack(state.track.url);showArt(state.track.url);
   $('trackCredit').hidden=!state.track.addedBy;
   $('trackCredit').textContent=state.track.addedBy?'Added by '+state.track.addedBy:'';
   $('dur').textContent=state.track.duration?fmt(state.track.duration):'';

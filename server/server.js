@@ -97,6 +97,12 @@ const server=http.createServer((req,res)=>{
 const rooms=new Map(),connections=new Map(); // open connections per visitor address
 // Big enough for a host's tab to hand back a full 40-track queue.
 const ws=new WebSocketServer({server,maxPayload:65536});
+// Where this listener's chat starts. Kept by listener id, so a reload doesn't lose what they had already seen.
+function joinChat(r,s){
+  if(r.since.has(s.listenerId))return;
+  r.since.set(s.listenerId,s.host?0:r.said);
+  if(r.since.size>512)r.since.delete(r.since.keys().next().value);
+}
 function position(r){
   const p=r.position+(r.playing?(Date.now()-r.anchor)/1000:0);
   return r.track.duration?Math.min(r.track.duration,p):p;
@@ -107,8 +113,9 @@ function broadcast(r,only){
   const active=members(r);
   r.peak=Math.max(r.peak,active.length);
   const people=active.map(s=>({id:s.canHost?s.listenerId:undefined,listenerId:s.listenerId,name:nameOf(s),host:!!s.host,avatar:s.avatar}));
-  const data=JSON.stringify({type:'state',track:r.track,queue:r.queue,playing:r.playing,position:position(r),at:Date.now(),listeners:active.length,hostOnline:active.some(s=>s.host),guestQueueOpen:r.guestQueueOpen,locked:r.locked,people});
-  for(const s of only?[only]:r.peers)s.send(data);
+  const state={type:'state',track:r.track,queue:r.queue,playing:r.playing,position:position(r),at:Date.now(),listeners:active.length,hostOnline:active.some(s=>s.host),guestQueueOpen:r.guestQueueOpen,locked:r.locked,people};
+  // An invite preview sees no chat, and each listener only what was said since they joined.
+  for(const s of only?[only]:r.peers)s.send(JSON.stringify(s.preview?state:{...state,chat:r.chat.filter(line=>line.n>r.since.get(s.listenerId))}));
 }
 ws.on('connection',(s,req)=>{
   // ws emits 'error' for a bad frame (e.g. over maxPayload); without a listener that crashes the server. ws closes the socket itself.
@@ -126,7 +133,7 @@ ws.on('connection',(s,req)=>{
   if((connections.get(addr)||0)>=10)return s.close(1008);
   connections.set(addr,(connections.get(addr)||0)+1);
   s.on('close',()=>{const n=connections.get(addr)-1;if(n>0)connections.set(addr,n);else connections.delete(addr);});
-  let r,burst=0,last=Date.now(),hypeAt=0,lookingUp=false;s.seen=Date.now();
+  let r,burst=0,last=Date.now(),hypeAt=0,chatAt=0,lookingUp=false;s.seen=Date.now();
   s.on('pong',()=>{s.seen=Date.now();});
   const error=(message,code)=>s.send(JSON.stringify({type:'error',message,code}));
   s.on('message',raw=>{
@@ -152,7 +159,7 @@ ws.on('connection',(s,req)=>{
         const track=restoring?restoredTrack(m.track):cleanTrack(m.track);
         if(!track)return error('Open a SoundCloud track before starting a Jam.');
         const restore=restoring?m.restore:randomUUID();
-        r={id:roomId(restore),restore,key:randomUUID(),track,queue:[],guestQueueOpen:true,locked:false,guests:new Map(),position:0,anchor:Date.now(),playing:!!m.playing,peers:new Set(),created:Date.now(),peak:0,owner:s.addr};
+        r={id:roomId(restore),restore,key:randomUUID(),track,queue:[],chat:[],said:0,talk:new Map(),since:new Map(),guestQueueOpen:true,locked:false,guests:new Map(),position:0,anchor:Date.now(),playing:!!m.playing,peers:new Set(),created:Date.now(),peak:0,owner:s.addr};
         if(restoring){
           if(Array.isArray(m.queue))r.queue=m.queue.slice(0,40).map(restoredTrack).filter(Boolean);
           r.guestQueueOpen=m.guestQueueOpen!==false;r.locked=m.locked===true;
@@ -179,7 +186,8 @@ ws.on('connection',(s,req)=>{
       }
       if(!s.host&&!s.preview)r.hadGuest=true;
       rememberGuest(r,s);
-      s.send(JSON.stringify(welcome(r,s)));
+      if(!s.preview)joinChat(r,s);
+      s.send(JSON.stringify({...welcome(r,s),me:s.listenerId}));
       if(s.preview)return broadcast(r,s);
     }else if(s.preview){
       if(m.type!=='join'||!rooms.has(r.id))return;
@@ -188,8 +196,8 @@ ws.on('connection',(s,req)=>{
         error('This Jam is locked. Ask the host to unlock it.','locked');
         return s.close();
       }
-      s.preview=false;r.hadGuest=true;s.name=cleanName(m.name);
-      if(rememberGuest(r,s))s.send(JSON.stringify(welcome(r,s)));
+      s.preview=false;r.hadGuest=true;s.name=cleanName(m.name);joinChat(r,s);
+      if(rememberGuest(r,s))s.send(JSON.stringify({...welcome(r,s),me:s.listenerId}));
     }else if(m.type==='synced'){
       const active=members(r);
       if(s.host||s.synced||m.track!==r.track.id||!r.playing||!active.some(p=>p.host))return;
@@ -235,10 +243,22 @@ ws.on('connection',(s,req)=>{
       const data=JSON.stringify(m.big===true?{type:'hype',big:true}:{type:'hype'});
       for(const p of members(r))p.send(data);
       return;
+    }else if(m.type==='chat'){
+      // One message a second per person; the room keeps the last 50.
+      // Encrypted in the sender's browser with a key from the invite link, which never reaches this server.
+      const text=m.text;
+      if(typeof text!=='string'||!/^[\w-]{39,1200}$/.test(text)||Date.now()-chatAt<1000)return;chatAt=Date.now();
+      // And five in five seconds per address, so extra tabs or reconnecting don't get round the limit.
+      const recent=(r.talk.get(s.addr)||[]).filter(t=>chatAt-t<5000);
+      if(recent.length>=5)return error('Slow down a little: that message wasn’t sent.');
+      r.talk.set(s.addr,[...recent,chatAt]);
+      r.chat.push({n:++r.said,from:s.listenerId,name:nameOf(s),host:s.host||undefined,avatar:s.avatar,text});
+      if(r.chat.length>50)r.chat.shift();
     }else if(s.host){
       if(m.type==='lock'&&typeof m.locked==='boolean')r.locked=m.locked;
       else if(m.type==='removeListener'){
         if(!removeListener(rooms,r,m.id))return error('That listener has already left.');
+        r.chat=r.chat.filter(line=>line.from!==m.id); // their messages go with them
       }
       else if(m.type==='transfer'){
         const target=members(r).find(p=>p.listenerId===m.id&&p.canHost&&!p.host&&p.readyState===1);
@@ -255,6 +275,8 @@ ws.on('connection',(s,req)=>{
       }
       else if(m.type==='guestQueue'&&typeof m.open==='boolean')r.guestQueueOpen=m.open;
       else if(m.type==='clearQueue')r.queue=[];
+      else if(m.type==='clearChat')r.chat=[];
+      else if(m.type==='deleteChat')r.chat=r.chat.filter(line=>line.n!==m.n);
       else if(m.type==='play'){anchor(r,seconds(m.position)??position(r));r.playing=!!m.value;}
       else if(m.type==='seek'&&seconds(m.value)!==null)anchor(r,m.value);
       else if(m.type==='next'){

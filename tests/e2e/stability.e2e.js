@@ -5,12 +5,12 @@ const path=require('node:path');
 const content=name=>path.resolve(__dirname,'../../extension/content',name+'.js');
 const EDGE=process.env.EDGE||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 
-async function panel(browser,host,errors,inviteOnly=false){
+async function panel(browser,host,errors,inviteOnly=false,hash=''){
   const page=await browser.newPage();
   page.setDefaultTimeout(5000);
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
-  await page.goto('https://soundcloud.com/a/one#jam=original');
+  await page.goto('https://soundcloud.com/a/one#jam=original'+(hash||''));
   await page.evaluate(host=>{
     window.chrome.runtime={id:'fixture',getManifest:()=>({version:'test'})};
     window.sent=[];window.commands=[];
@@ -56,6 +56,76 @@ async function panel(browser,host,errors,inviteOnly=false){
   return page;
 }
 
+async function chatChecks(browser,errors){
+  const KEY='AAAAAAAAAAAAAAAAAAAAAA';
+  // The room server only ever holds ciphertext: make and read it here the way another listener's browser would.
+  const helpers=page=>page.evaluate(KEY=>{
+    const raw=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+    const key=()=>crypto.subtle.importKey('raw',raw(KEY),'AES-GCM',false,['encrypt','decrypt']);
+    window.line=async(n,text,more={})=>{
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const body=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await key(),new TextEncoder().encode(text)));
+      return{n,name:'Bea',text:btoa(String.fromCharCode(...iv,...body)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),...more};
+    };
+    window.read=async data=>new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:raw(data).slice(0,12)},await key(),raw(data).slice(12)));
+  },KEY);
+  const show=(page,lines)=>page.evaluate(async lines=>state('one',{chat:await Promise.all(lines.map(l=>line(...l)))}),lines);
+  const texts=(page,want)=>page.waitForFunction(want=>[...document.querySelector('#jam-extension-root').shadowRoot.querySelectorAll('#messages li p')].map(p=>p.textContent).join('|')===want,want);
+  const enter=async(host,key)=>{
+    const page=await panel(browser,host,errors,false,key&&'&k='+key);await helpers(page);return page;
+  };
+
+  const locked=await enter(false);
+  await show(locked,[[1,'secret']]);
+  await locked.locator('#tabChat').click();
+  await texts(locked,'Can’t read this message.');
+  assert.ok(await locked.locator('#chatText').isDisabled(),'no key, no sending');
+  await locked.close();
+
+  const p=await enter(false,KEY);
+  assert.ok(await p.evaluate(()=>!location.hash.includes('k=')),'the key leaves the address bar');
+  await show(p,[[1,'<b>hi</b>\u202e']]);
+  assert.ok(await p.locator('#chat').isHidden(),'chat stays in its own tab');
+  await p.locator('#tabChat').click();
+  assert.ok(await p.locator('#music').isHidden());
+  await texts(p,'<b>hi</b>');
+  await p.locator('#chatText').fill('yo');await p.locator('#chatText').press('Enter');
+  await p.waitForFunction(()=>window.sent.some(m=>m.type==='chat'));
+  const sent=await p.evaluate(()=>window.sent.find(m=>m.type==='chat').text);
+  assert.ok(!sent.includes('yo')||sent.length>30,'sent sealed');
+  assert.equal(await p.evaluate(d=>read(d),sent),'yo');
+  await p.locator('#chatText').fill('too soon');await p.locator('#chatText').press('Enter');
+  assert.equal(await p.locator('#chatText').inputValue(),'too soon','a second message within a second is kept, not lost');
+  for(const [width,height] of [[1366,650],[1280,600]]){
+    await p.setViewportSize({width,height});
+    assert.ok(await p.evaluate(()=>{
+      const s=document.querySelector('#jam-extension-root').shadowRoot,body=s.querySelector('.body');
+      return s.getElementById('chatText').getBoundingClientRect().bottom<=body.getBoundingClientRect().bottom;
+    }),'message field visible without scrolling at '+width+'x'+height);
+  }
+  await p.locator('#tabMusic').click();
+  await show(p,[[1,'a'],[2,'and again']]);
+  await p.locator('#unread').waitFor();
+  await p.locator('#tabChat').click();
+  assert.ok(await p.locator('#unread').isHidden());
+  await p.locator('#min').click();
+  await show(p,[[3,'a'],[4,'over here']]);
+  await p.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('arrival').textContent==='Bea: over here');
+  assert.equal(await p.locator('#messages .del').count(),0,'a guest cannot delete messages');
+  await p.close();
+
+  const h=await enter(true,KEY);
+  await show(h,[[7,'<img src=x onerror=window.pwned=1>',{name:'Bea · Host',avatar:'"><img src=x onerror=window.pwned=1>'}]]);
+  await h.locator('#tabChat').click();
+  await texts(h,'<img src=x onerror=window.pwned=1>');
+  assert.equal(await h.locator('#messages img').count(),0,'message text and a bad avatar stay text');
+  assert.equal(await h.locator('#messages .host-label').count(),0,'a name cannot fake the host badge');
+  await h.locator('#messages li').hover();await h.locator('#messages .del').click();
+  assert.equal(await h.evaluate(()=>window.sent.find(m=>m.type==='deleteChat').n),7);
+  assert.equal(await h.evaluate(()=>window.pwned),undefined);
+  await h.close();console.log('PASS encrypted chat: keys, newcomers without one, hostile text, folded notice');
+}
+
 async function welcomeChecks(browser,errors){
   const page=await browser.newPage();
   page.on('pageerror',e=>errors.push(e.message));
@@ -72,18 +142,24 @@ async function welcomeChecks(browser,errors){
   assert.ok(await page.locator('#panel').isHidden(),'welcome shows once');
   // The Jam stays beside SoundCloud's centred 1240px column when the margin allows, folded or open.
   const box=id=>page.evaluate(id=>{const r=document.querySelector('#jam-extension-root').shadowRoot.getElementById(id).getBoundingClientRect();return{left:r.left,width:r.width};},id);
+  // Narrow windows fold to a 48px corner button; wide ones are unchanged.
   for(const [width,expected] of [[2560,340],[1905,300.5],[1366,260]]){
     await page.setViewportSize({width,height:800});
     for(const open of [false,true]){
       if(await page.locator('#panel').isVisible()!==open)await page.locator('#open').click();
       for(const id of open?['pill','panel']:['pill']){
         await page.waitForTimeout(300); // the panel's opening animation
-        const b=await box(id);
-        assert.ok(Math.abs(b.width-expected)<1,`${id} at ${width}: ${b.width}`);
+        const b=await box(id),want=width<1839&&!open?48:expected;
+        assert.ok(Math.abs(b.width-want)<1,`${id} at ${width}: ${b.width}`);
         if(width>=1905)assert.ok(b.left>=(width+1240)/2,`${id} covers the column at ${width}`);
       }
     }
   }
+  // The empty strip beside the folded button must not swallow clicks meant for SoundCloud.
+  await page.locator('#open').click();
+  await page.waitForTimeout(300);
+  const b=await box('pill');
+  assert.ok(await page.evaluate(x=>document.elementFromPoint(x,800-100)?.id!=='jam-extension-root',b.left-60),'folded Jam blocks the page');
   await page.close();console.log('PASS first-visit welcome in the panel, once');
 }
 
@@ -92,8 +168,17 @@ async function directChecks(browser,errors){
   await p.evaluate(()=>Object.defineProperty(navigator,'clipboard',{
     configurable:true,value:{writeText:async url=>{window.copiedInvite=url;}}
   }));
+  // Song and artist names use SoundCloud's own link when the page has one, else a new tab.
+  await p.evaluate(()=>{
+    window.opened=[];window.open=url=>window.opened.push(url);
+    document.body.insertAdjacentHTML('beforeend','<a id="native" href="/a">a</a>');
+    document.getElementById('native').onclick=e=>{e.preventDefault();window.nativeClicked=true;};
+  });
+  await p.locator('#artist').click();
+  await p.locator('#title').click();
+  assert.deepEqual(await p.evaluate(()=>[window.nativeClicked,window.opened]),[true,['https://soundcloud.com/a/one']]);
   await p.locator('#copy').click();
-  assert.equal(await p.evaluate(()=>window.copiedInvite),'https://soundcloud.com/a/one#jam=original');
+  assert.match(await p.evaluate(()=>window.copiedInvite),/^https:\/\/soundcloud\.com\/a\/one#jam=original&k=[\w-]{22}$/);
   await p.evaluate(()=>state('one',{queue:[{...track('credit'),addedBy:'Bea & Alex'},track('legacy')]}));
   assert.equal(await p.locator('#queue li').first().locator('small').last().textContent(),'Added by Bea & Alex');
   assert.equal(await p.locator('#queue li').last().locator('small').count(),1);
@@ -621,6 +706,10 @@ async function restartChecks(browser,errors){
 
 (async()=>{
   const browser=await chromium.launch({executablePath:EDGE});
+  // The released panel is closed to the page; these checks need to look inside it.
+  const newPage=browser.newPage.bind(browser);
+  browser.newPage=async(...args)=>{const page=await newPage(...args);await page.addInitScript(()=>{
+    const attach=Element.prototype.attachShadow;Element.prototype.attachShadow=function(){return attach.call(this,{mode:'open'});};});return page;};
   const errors=[];
   try{
     await transitionAudioChecks(browser,errors);
@@ -629,7 +718,7 @@ async function restartChecks(browser,errors){
     await queueSurfaceChecks(browser,errors);
     await panelChecks(browser,errors);
     await arrivalChecks(browser,errors);
-    await welcomeChecks(browser,errors);
+    await chatChecks(browser,errors);await welcomeChecks(browser,errors);
     await directChecks(browser,errors);
     await visibleLeaveChecks(browser,errors);
     await roomControlChecks(browser,errors);

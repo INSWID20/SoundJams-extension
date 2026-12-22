@@ -558,3 +558,39 @@ test('one visitor address: at most 3 open Jams, and 10 connections',async()=>{
   const again=client(undefined,addr);await again.open();
   for(const c of [...hosts,h4,other.h,...extra,again])c.s.close();
 });
+
+// What a listener's browser sends: ciphertext the server can't read.
+const sealed=c=>c.repeat(40);
+test('chat: only ciphertext, only since you joined, hidden from previews, cleared by the host',async t=>{
+  const {h,welcome}=await hostRoom({name:'Alex',roomAccess:true});
+  const early=client();let late;
+  t.after(()=>{for(const p of [h,early,late])p?.s.terminate();});
+  await early.open();early.send({type:'enter',room:welcome.room,name:'Ana',roomAccess:true});
+  await early.next('state');await h.next('state');
+  early.send({type:'chat',text:'readable words are refused'});
+  early.send({type:'chat',text:sealed('a'),host:true,name:'Alex'});
+  const [line]=(await h.next('state')).chat;
+  assert.equal(line.text,sealed('a'));assert.equal(line.name,'Ana','the server names the sender');assert.equal(line.host,undefined);
+  late=client();await late.open();late.send({type:'enter',room:welcome.room,name:'Cy',preview:true,roomAccess:true});
+  assert.equal((await late.next('state')).chat,undefined,'a preview sees no chat');
+  late.send({type:'join',name:'Cy'});
+  assert.deepEqual((await late.next('state')).chat,[],'nothing from before they joined');
+  await h.next('state');
+  h.send({type:'chat',text:sealed('b')});
+  assert.deepEqual((await late.next('state')).chat.map(l=>[l.text,l.host]),[[sealed('b'),true]]);
+  assert.equal((await h.next('state')).chat.length,2);
+  late.send({type:'deleteChat',n:line.n});
+  h.send({type:'removeListener',id:line.from});
+  assert.deepEqual((await h.next('state')).chat.map(l=>l.text),[sealed('b')],'a removed listener’s messages go too');
+  h.send({type:'clearChat'});
+  assert.deepEqual((await h.next('state')).chat,[]);
+});
+
+test('chat flood limit holds across tabs from one address',async t=>{
+  const {h,welcome}=await hostRoom({},'flood');
+  const tabs=[];t.after(()=>{for(const p of [h,...tabs])p.s.terminate();});
+  for(let i=0;i<6;i++){const g=client(undefined,'flooder');tabs.push(g);await g.open();g.send({type:'enter',room:welcome.room});await g.next('state');}
+  for(const g of tabs)g.send({type:'chat',text:sealed('s')});
+  const errors=await Promise.all(tabs.map(g=>g.next('error').then(e=>e.message,()=>null)));
+  assert.equal(errors.filter(e=>/Slow down/.test(e)).length,1,'the sixth is refused');
+});

@@ -10,7 +10,7 @@ Listen to SoundCloud with friends, in sync, on the real soundcloud.com. One pers
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
 3. Press **Load unpacked** and pick the `extension` folder inside the unzipped folder.
 
-**Updating.** Open **Room options** during a Jam to check for `v0.4.12`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
+**Updating.** Open **Room options** during a Jam to check for `v0.4.14`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
 
 A step-by-step page for friends who've never loaded an extension: [`docs/install/index.html`](docs/install/index.html).
 
@@ -40,7 +40,9 @@ Tap **Hype** for a quick reaction, or hold it for about a second and release to 
 
 The queue shows who added each track. The host can open **Room options** to pause guest additions or clear upcoming tracks. Open **People** to transfer hosting to a joined listener running v0.4.0 or later. Transferring keeps the same invite link and shared queue.
 
-Open **People** to see who’s listening or edit your name. Choose **+ Add** beside **Up next** to paste a SoundCloud track link into the queue. Hover over a clipped queue title to read it in full. With reduced motion enabled, the pill shows **Hype!** in place of a burst.
+Open **People** to see who’s listening or edit your name. Choose **+ Add** beside **Up next** to paste a SoundCloud track link into the queue. Hover over a clipped queue title to read it in full. Press the song or artist name in the panel to open its page. In narrower windows the folded Jam is a small round button.
+
+The **Chat** tab is for talking while you listen. A red dot marks new messages, and a folded panel shows them above the pill. The host can clear the chat from **Room options**. With reduced motion enabled, the pill shows **Hype!** in place of a burst.
 
 **Profile pictures.** Starting or joining while signed in automatically shows your SoundCloud photo to the room, even when your Jam name is different. Signed-out listeners use initials. A signed-in listener with a missing or unavailable image gets a profile icon. Opening an invitation alone does not share your photo.
 

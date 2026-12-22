@@ -83,7 +83,7 @@ const JamTrackActions=(()=>{
   }
   return{
     watch(value,add){if(value===enabled)return;stop();if(value){enabled=true;onAdd=add;refresh();}},
-    currentUrl,
+    currentUrl,trackUrl,
     status(url,label,disabled){statuses.set(url,{label,disabled});for(const doc of documents.keys())for(const b of doc.querySelectorAll('.soundjams-add'))if(b.dataset.track===url){b.textContent=label;b.disabled=disabled;}},
   };
 })();
