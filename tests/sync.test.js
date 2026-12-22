@@ -106,3 +106,15 @@ test('guest sequence: the room switching track is not the guest leaving',()=>{
   assert.equal(S.guestChange(room(),change('pause'),{...calm,detached:true}),null);
   assert.equal(S.guestChange(room(),change('pause'),{...calm,waiting:true}),null);
 });
+
+test('SoundCloud interruption waits without seeking, detaching or replacing the room track',()=>{
+  const r=room(),p=player({waiting:true,position:10,duration:30});
+  assert.deepEqual(S.guestPlan(r,p,2000,0),{});
+  assert.deepEqual(S.guestPlan(r,{...p,url:B},2000,0),{},'a replacement stream is not loaded over');
+  const g={ownChange:false,ending:false,justLoaded:false,detached:false,waiting:false};
+  for(const reason of ['pause','ended','durationchange','track'])assert.equal(S.guestChange(r,{reason,state:p},g),null);
+  for(const reason of ['waiting','playing'])assert.equal(S.guestChange(r,{reason,state:p},{...g,ending:true}),null,'media readiness is not a track end');
+  assert.equal(S.guestPaused(r,{...p,playing:false},true,g),false);
+  assert.deepEqual(S.guestPlan(r,{...p,waiting:false},2000,0),{seek:51},'catch up when SoundCloud is ready');
+  assert.equal(S.guestChange(r,{reason:'pause',state:player({playing:false})},g),'detach','a deliberate pause still belongs to the guest');
+});

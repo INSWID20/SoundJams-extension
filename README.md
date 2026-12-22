@@ -10,7 +10,7 @@ Listen to SoundCloud with friends, in sync, on the real soundcloud.com. One pers
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
 3. Press **Load unpacked** and pick the `extension` folder inside the unzipped folder.
 
-**Updating.** Open **Room options** during a Jam to check for `v0.4.5`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
+**Updating.** Open **Room options** during a Jam to check for `v0.4.12`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
 
 A step-by-step page for friends who've never loaded an extension: [`docs/install/index.html`](docs/install/index.html).
 
@@ -20,13 +20,19 @@ A step-by-step page for friends who've never loaded an extension: [`docs/install
 2. Press **Start Jam** in the Jam pill (bottom right). The page address now ends in `#jam=…`: that's the invite link, or press **Copy invite link**.
 3. Friends with the extension open the link. On a first visit, finish SoundCloud’s consent choice before pressing **Join & listen**.
 
+If SoundCloud interrupts playback, **Waiting for SoundCloud** means the room is still connected. SoundJams waits for playback to become ready, then shows **Getting back in sync…** while recovering. This message does not identify the interruption as an ad.
+
 The host controls playback. **Host paused** means everyone is waiting for the host. If you pause or seek on your own as a guest, **Out of sync** appears. Press **Resync** to follow again.
+
+Song changes keep your browsing page in place. SoundJams uses SoundCloud’s own playback controls; if it cannot start a track in place, it asks you to open that track yourself instead of moving your page.
+
+When a queued track is selected, SoundJams briefly silences intervening playback while that track loads, so an unrelated autoplay pick does not play through the handoff. This can still leave a short loading gap.
 
 While in a Jam, click **+ Jam** beside SoundCloud’s track actions on a track page or in search results. **Added** confirms the track is in the shared queue.
 
-**Invite** in the panel header copies a SoundJams invite link. Friends can choose **Open Jam on SoundCloud** to continue, or follow the install steps on the invite page.
+**Invite** copies a direct soundcloud.com track link with the Jam code. Friends with the extension open it on SoundCloud and press **Join & listen**. Install the extension first if needed.
 
-Use the **SoundJams toolbar icon** to open the panel on SoundCloud or get to a SoundCloud tab. In **Room options**, the host can lock the Jam to new listeners. In **People**, the host can remove a listener, which replaces the invite link for everyone still in the room.
+Use the **SoundJams toolbar icon** to open the panel on SoundCloud or get to a SoundCloud tab. In **Room options**, the host can lock the Jam to new listeners. In **People**, open the actions beside a listener to make them host or remove them. Removing a listener replaces the invite link for everyone still in the room.
 
 Drag the collapsed Jam pill to either side of the page and release to dock it in that bottom corner. The expanded panel follows the pill. You can also choose **Move to other side** in **Room options**.
 
@@ -38,7 +44,7 @@ Open **People** to see who’s listening or edit your name. Choose **+ Add** bes
 
 **Profile pictures.** Starting or joining while signed in automatically shows your SoundCloud photo to the room, even when your Jam name is different. Signed-out listeners use initials. A signed-in listener with a missing or unavailable image gets a profile icon. Opening an invitation alone does not share your photo.
 
-While **Reconnecting…** is visible, room controls are disabled. **Leave locally** exits this tab’s Jam without ending it for everyone. To close the room as host, reconnect, press **End Jam**, confirm and wait for the server to acknowledge it.
+While **Reconnecting…** is visible, room controls are disabled. **Leave locally** exits this tab’s Jam without ending it for everyone. **Leave Jam** is always visible at the bottom of the open panel for guests. Hosts see **End Jam** there; reconnect if necessary, confirm and wait for the server to acknowledge it.
 
 Testing alone? Open the invite in a different browser profile: SoundCloud pauses your other tabs when one starts playing.
 
@@ -46,7 +52,8 @@ Testing alone? Open the invite in a different browser profile: SoundCloud pauses
 
 ## How it works
 
-- `extension/content/player.js` is the only file that knows SoundCloud's page. It runs inside the page, because SoundCloud's audio element isn't in the page's document. When SoundCloud changes its site, this is the file to fix. It handles both the classic site and the redesign (`/n/…` pages and the redesigned track page that signed-in users get inside an embedded frame).
+- `extension/content/player.js` adapts SoundCloud's playback. It runs inside the page, because SoundCloud's audio element isn't in the page's document. When SoundCloud changes its site, this is the file to fix. It handles both the classic site and the redesign (`/n/…` pages and the redesigned track page that signed-in users get inside an embedded frame).
+- `extension/content/track-actions.js` adds queue buttons on classic pages and accessible same-origin embedded pages; the panel also offers **Add this track to Jam** when browsing a track.
 - `extension/content/sync.js` holds the sync rules: pure functions, unit-tested.
 - `extension/content/jam.js` holds the room connection, the sync loop and the panel.
 - `server/server.js` is a small WebSocket server (Node 22, one dependency: `ws`). Rooms live in memory and expire minutes after everyone leaves.

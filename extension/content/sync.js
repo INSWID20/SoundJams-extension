@@ -20,6 +20,7 @@ const JamSync={
   },
   // What a guest's player must do to match the room: {load:url} or {seek?, play?}.
   guestPlan(room,player,now,offset){
+    if(player?.waiting)return{}; // let SoundCloud finish its interruption before correcting
     if(!player||player.url!==room.track.url)return{load:room.track.url};
     const plan={},p=JamSync.expected(room,now,offset);
     if(Math.abs(player.position-p)>JamSync.DRIFT)plan.seek=p;
@@ -54,6 +55,8 @@ const JamSync={
   //   null     not the guest's doing
   // g: {ending, ownChange (our own command or a room track switch is in flight), justLoaded (room's track opened seconds ago), detached, waiting}
   guestChange(room,change,g){
+    if(change.reason==='waiting'||change.reason==='playing')return null;
+    if(change.state?.waiting&&['pause','ended','durationchange','track'].includes(change.reason))return null;
     // Following a late host pause or seek is not the player ending the track.
     if(g.ownChange&&change.reason!=='ended')return null;
     if(g.ending)return change.reason==='durationchange'?null:'wait';
@@ -66,7 +69,7 @@ const JamSync={
   },
   // Guest tick: the player stopped mid-track while the room plays. Polling can see the guest's pause before the event.
   guestPaused(room,player,wasPlaying,g){
-    return!!(wasPlaying&&player&&!player.playing&&room.playing&&!g.ownChange&&!g.ending&&player.url===room.track.url);
+    return!!(wasPlaying&&player&&!player.waiting&&!player.playing&&room.playing&&!g.ownChange&&!g.ending&&player.url===room.track.url);
   },
 };
 if(typeof module==='object')module.exports=JamSync;

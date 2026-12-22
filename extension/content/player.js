@@ -1,11 +1,11 @@
-// SoundCloud player adapter. The ONLY file that knows SoundCloud's page: fix selectors here when they redesign.
+// SoundCloud playback adapter. Playback selectors live here; queue entry points live in track-actions.js.
 // Runs in the page itself ("world": "MAIN", document_start) because SoundCloud's <audio> element is
 // never added to the DOM; the only way to reach it is to catch it when SoundCloud calls play().
 //
 // Talks to jam.js (isolated world) with JSON strings on window CustomEvents:
-//   jam:cmd    {id, fn, args}  -> fn is one of getState, getAvatar, play, pause, seek, loadTrack, cancelLoad
+//   jam:cmd    {id, fn, args}  -> fn is one of getState, getAvatar, play, pause, seek, loadTrack, cancelLoad, setEndPlan, holdTrack
 //   jam:reply  {id, result}
-//   jam:change {reason, state} -> reason: play | pause | seeked | ended | durationchange | track | signin | signin-closed | otherdevice
+//   jam:change {reason, state} -> play | pause | playing | waiting | seeked | ended | durationchange | track | signin | signin-closed | otherdevice
 (()=>{
   if(window.__jamPlayer)return;window.__jamPlayer=true;
   const SEL={
@@ -13,7 +13,7 @@
     artist:'.playbackSoundBadge__lightLink',
     bar:'.playbackTimeline__progressWrapper',
     playControl:'.playControl',
-    heroPlay:'.fullHero__title .sc-button-play, .l-listen-hero .sc-button-play, .soundTitle__playButtonHero a[role=button], .sound__header .sc-button-play',
+    heroPlay:'.fullHero__title .sc-button-play, .l-listen-hero .sc-button-play, .soundTitle__playButtonHero a[role=button]',
     authModal:'.auth-modal',
     notice:'.gritter-item', // SoundCloud's top-right notices
     // SoundCloud's redesign (signed-in users get it at /n/<artist>/<track>): no class names to rely on, only labels.
@@ -49,13 +49,86 @@
   // shortcut: matches SoundCloud's English text only; other site languages just pause without our explanation.
   const otherDevice=()=>[...document.querySelectorAll(SEL.notice)].some(n=>shown(n)&&/another device/i.test(n.textContent));
 
-  let audio=null;
+  let audio=null,mediaWaiting=false,mediaPosition=0;
+  // Silence only the handoff between tracks, retaining each element's original mute setting.
+  // The end plan is armed before the boundary: the isolated-world round trip is too late.
+  let endPlan=null,transition=null,settledTrack=null,transitionTimer=null;
+  const mutedElements=new Map();
+  const mediaSource=el=>el?(el.currentSrc||el.src||''):'';
+  const transitionPath=url=>url?new URL(url,location.href).pathname.replace(/^\/n(?=\/)/,'').replace(/\/$/,''):null;
+  function silence(el){
+    if(!el)return;
+    if(!mutedElements.has(el))mutedElements.set(el,el.muted);
+    el.muted=true;
+  }
+  function releaseTransition(remember=false){
+    clearTimeout(transitionTimer);
+    if(remember&&transition?.path)settledTrack={path:transition.path,source:mediaSource(audio),until:Date.now()+6000};
+    else settledTrack=null;
+    transition=null;
+    for(const [el,muted] of mutedElements){
+      if(remember&&el!==audio&&!el.paused)el.pause();
+      el.muted=muted;
+    }
+    mutedElements.clear();
+  }
+  function holdTrack(url,respectInterruption=true,timeout=90000){
+    if(respectInterruption&&getState()?.waiting)return false;
+    const path=transitionPath(url);
+    if(!transition)transition={path};else transition.path=path;
+    settledTrack=null;silence(audio);
+    clearTimeout(transitionTimer);
+    // A failed/cancelled navigation must never leave SoundCloud muted indefinitely.
+    transitionTimer=setTimeout(()=>releaseTransition(),Math.max(500,Math.min(timeout,90000)));
+    return true;
+  }
+  function setEndPlan(plan){
+    if(!plan){endPlan=null;releaseTransition();return true;}
+    const current=transitionPath(plan.current);
+    endPlan={current,token:plan.token,next:transitionPath(plan.next),duration:plan.duration,enabled:plan.enabled===true,
+      edge:endPlan?.current===current&&endPlan.token===plan.token&&endPlan.edge};
+    return true;
+  }
+  function atPlannedEnd(el){
+    return endPlan?.enabled&&trackPath()===endPlan.current&&Number.isFinite(el.duration)&&
+      Math.abs(el.duration-endPlan.duration)<3&&el.currentTime>=el.duration-.2;
+  }
+  function recoverMatchedStream(){
+    if(!transition?.recoverMatched||!audio)return;
+    const p=getState();
+    if(trackPath()!==transition.path||p?.waiting||audio.paused){transition.matched=null;return;}
+    const sample=transition.matched;
+    if(sample&&Date.now()-sample.at>=1500&&audio.currentTime>sample.position)releaseTransition(true);
+    else if(!sample)transition.matched={at:Date.now(),position:audio.currentTime};
+  }
   const originalPlay=HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play=function(){
+    if(this instanceof HTMLAudioElement){
+      if(endPlan?.enabled&&(endPlan.edge||atPlannedEnd(this))&&!transition)holdTrack(endPlan.next,false);
+      if(settledTrack&&Date.now()<settledTrack.until&&
+         (trackPath()!==settledTrack.path||mediaSource(this)!==settledTrack.source)){
+        holdTrack(settledTrack.path,false);transition.recoverMatched=true;
+      }
+      if(transition)silence(this); // applies before native play, including replacement audio elements
+    }
     if(this!==audio&&this instanceof HTMLAudioElement){
       audio=this;
-      for(const ev of ['play','pause','seeked','ended','durationchange'])this.addEventListener(ev,()=>emit(ev));
-      this.addEventListener('pause',()=>setTimeout(()=>{if(otherDevice())emit('otherdevice');},1000));
+      mediaWaiting=false;mediaPosition=this.currentTime;
+      for(const ev of ['waiting','stalled'])this.addEventListener(ev,()=>{if(this===audio){mediaWaiting=true;emit('waiting');}});
+      this.addEventListener('playing',()=>{if(this===audio){mediaWaiting=false;emit('playing');}});
+      this.addEventListener('timeupdate',()=>{
+        if(this!==audio)return;
+        if(atPlannedEnd(this))endPlan.edge=true;
+        else if(endPlan?.current===trackPath()&&this.currentTime<this.duration-.5)endPlan.edge=false;
+        if(this.currentTime>mediaPosition&&this.readyState>=3)mediaWaiting=false;
+        mediaPosition=this.currentTime;
+        recoverMatchedStream(); // a same-track quality/source refresh must not remain silent
+      });
+      this.addEventListener('ended',()=>{if(this===audio&&atPlannedEnd(this))holdTrack(endPlan.next,false);});
+      this.addEventListener('volumechange',()=>{if(transition&&mutedElements.has(this)&&!this.muted)this.muted=true;});
+      this.addEventListener('pause',()=>{if(this===audio&&!uiPlaying())mediaWaiting=false;});
+      for(const ev of ['play','pause','seeked','ended','durationchange'])this.addEventListener(ev,()=>{if(this===audio)emit(ev);});
+      this.addEventListener('pause',()=>setTimeout(()=>{if(this===audio&&otherDevice())emit('otherdevice');},1000));
       this.addEventListener('playing',startLevel);this.addEventListener('pause',stopLevel);
     }
     return originalPlay.apply(this,arguments);
@@ -136,6 +209,11 @@
       duration:live?audio.duration:old?Number(bar?.getAttribute('aria-valuemax'))||0:n.duration,
       position:live?audio.currentTime:old?Number(bar?.getAttribute('aria-valuenow'))||0:n.position,
       playing:uiPlaying(),
+      // A stopped media stream or a replacement stream can be an ad or buffering.
+      // Neither proves an ad: report a neutral interruption, never inspect ad URLs.
+      waiting:!!(uiPlaying()&&audio&&(mediaWaiting||audio.readyState<3||
+        (live&&(old?Number(bar?.getAttribute('aria-valuemax')):n?.duration)>0&&
+         Math.abs(audio.duration-(old?Number(bar?.getAttribute('aria-valuemax')):n.duration))>3))),
     };
   }
   const toggle=()=>q(SEL.playControl)||(q(SEL.newBar)&&visible(SEL.newToggle,q(SEL.newBar)));
@@ -143,7 +221,10 @@
   // The play button is a toggle and its class lags, so decide from the audio element when we have it:
   // two clicks in quick succession would cancel each other out.
   const reallyPlaying=()=>audio?!audio.paused:uiPlaying();
-  function play(){if(!reallyPlaying())toggle()?.click();return true;}
+  function play(){
+    if(reallyPlaying())return true;
+    const t=toggle();t?.click();return!!t;
+  }
   function pause(){if(reallyPlaying())toggle()?.click();return true;}
   function seek(s){
     // The redesign keeps its own position and puts it back on play: seek through its slider so both agree.
@@ -153,14 +234,19 @@
       for(const type of ['input','change'])slider.dispatchEvent(new Event(type,{bubbles:true}));
       return true;
     }
-    if(audio&&Number.isFinite(audio.duration)){audio.currentTime=Math.max(0,Math.min(s,audio.duration));return true;}
+    if(audio&&Number.isFinite(audio.duration)){
+      audio.currentTime=Math.max(0,Math.min(s,audio.duration));
+      // Repeated queue entries use the same source but deliberately restart at zero.
+      if(s<1&&transition?.path===trackPath())releaseTransition(true);
+      return true;
+    }
     // Fallback before the audio element is caught: click SoundCloud's progress bar (lands within ~0.5 s).
     const bar=q(SEL.bar),max=Number(bar?.getAttribute('aria-valuemax'));if(!bar||!max)return false;
     const r=bar.getBoundingClientRect(),x=r.left+r.width*Math.max(0,Math.min(1,s/max)),y=r.top+r.height/2;
     for(const type of ['mousedown','mouseup','click'])bar.dispatchEvent(new MouseEvent(type,{bubbles:true,clientX:x,clientY:y,button:0}));
     return true;
   }
-  // Opens a track through SoundCloud's own in-app navigation (no page reload) and starts it.
+  // Locate native play controls without changing the browsing page.
   // The track's own big play button: the old page's, or the redesign's (64 px, in the page's first section).
   // Signed in, SoundCloud shows the old site's frame with the redesigned track page inside a same-origin iframe
   // (/n/<artist>/<track>): look there too. With a path, only a page showing that track counts.
@@ -174,78 +260,136 @@
     return null;
   }
   const heroOn=h=>!!h&&(h.classList.contains('sc-button-pause')||h.getAttribute('aria-label')==='Pause');
-  // After the new track starts, return to the page the visitor was browsing (search, a profile…), scrolled where they were.
-  // Not when they were on the playing track's own page (they follow to the new one), and not from the redesign's /n/
-  // pages, where every page change reloads. A hidden frame can't do this: SoundCloud only lets its own frame drive the
-  // player bar, and signed out a frame plays in a second, invisible SoundCloud (tried 2026-12-17).
-  async function goBack(from,y,load,until){
-    const a=document.createElement('a');a.href=from;a.hidden=true;document.body.append(a);a.click();a.remove();
-    if(!await until(()=>location.pathname+location.search===from.split('#')[0],5000)||load!==activeLoad)return;
-    // Lists draw in after the address changes, and SoundCloud scrolls a new page to the top once it has drawn: keep
-    // putting the scroll back for 2 s, unless the visitor scrolls first.
-    let theirs=false;const mine=()=>{theirs=true;},evs=['wheel','touchstart','keydown'];
-    for(const ev of evs)addEventListener(ev,mine,{once:true,passive:true});
-    await until(()=>{if(theirs)return true;if(Math.abs(scrollY-y)>40)scrollTo(0,y);return false;},2000);
-    for(const ev of evs)removeEventListener(ev,mine);
+  // Tracks use the already-loaded native
+  // controller and its normal resolver/sign-in/ad gates; never route as a fallback.
+  function inlinePlay(path){
+    const docs=[document];
+    for(let i=0;i<docs.length;i++)for(const frame of docs[i].querySelectorAll('iframe')){
+      try{const d=frame.contentDocument;if(d&&d.location.origin===location.origin&&!docs.includes(d))docs.push(d);}catch{}
+    }
+    for(const d of docs){
+      if(d.location.pathname.replace(/^\/n(?=\/)/,'')===path){const h=d===document?hero(path):newHero(d);if(h&&shown(h))return h;}
+      for(const link of d.querySelectorAll('a.soundTitle__title,a[href]')){
+        if(pathOf(link.href)!==path)continue;
+        const card=link.closest('.sound,.soundList__item,.searchList__item,[data-testid="track-card"],[role="listitem"]');
+        const button=card&&visible('.sc-button-play,button[aria-label="Play"],button[aria-label="Pause"]',card);
+        if(button)return button;
+      }
+    }
+    return null;
   }
-  // One pending operation, including the optional scroll restoration after playback starts.
+  let nativePlayer=null,nativeRuntime=null,runtimeProbes=0;
+  function nativePlayback(){
+    if(nativePlayer)return nativePlayer;
+    if(!Array.isArray(window.webpackJsonp))return null;
+    // Do not queue an extra entry while the site's own runtime is still booting.
+    if(window.webpackJsonp.push===Array.prototype.push)return null;
+    // This is an undocumented site integration. Resolve loaded exports by capability,
+    // never fixed module numbers; fail closed if a redesign removes these interfaces.
+    let runtime=nativeRuntime;const key='soundjams-playback-'+Date.now();
+    // Each probe leaves an entry in the site's chunk list: give up if the loader never hands over its require.
+    if(!runtime&&runtimeProbes<20){runtimeProbes++;window.webpackJsonp.push([[key],{[key]:(module,exports,require)=>{runtime=require;}},[[key]]]);}
+    if(!runtime?.c)return null;
+    nativeRuntime=runtime;
+    delete runtime.c[key];if(runtime.m)delete runtime.m[key];
+    const exports=Object.values(runtime.c).map(m=>m.exports);
+    const manager=exports.find(e=>e&&typeof e.playSource==='function'&&typeof e.getCurrentSound==='function');
+    // The exported controller exists before initialize() wires up its ad manager.
+    // Its restore store is created at the end of that initialization.
+    if(!manager?.restoreSoundStore)return null;
+    const Sound=exports.find(e=>typeof e==='function'&&e.prototype?.resource_type==='sound'&&typeof e.resolve==='function');
+    let gate=exports.find(e=>e&&typeof e.playWithSignupWall==='function');
+    // Restored sessions may not have initialized the signup wrapper yet. Initialize
+    // only its identifiable factory from the site's loaded bundle, preserving the gate.
+    if(!gate&&runtime.m){
+      const candidates=Object.entries(runtime.m).filter(([,factory])=>{
+        const source=String(factory);
+        return source.includes('playbackSignUpWallStore')&&source.includes('playWithSignupWall');
+      });
+      if(candidates.length===1){try{const value=runtime(candidates[0][0]);if(typeof value?.playWithSignupWall==='function')gate=value;}catch{}}
+    }
+    const ads=exports.find(e=>e&&typeof e.isAdBreakActive==='function'&&typeof e.getCurrentAdSound==='function');
+    const layout=exports.find(e=>e&&typeof e.getCurrentLayoutInfo==='function');
+    if(!manager||!Sound||!gate||!ads)return null;
+    return nativePlayer={manager,Sound,gate,ads,layout};
+  }
+  // One pending operation; cancelled resolves cannot start a track in a later room.
   let activeLoad=null;
-  function cancelLoad(){
+  function cancelLoad(keepTransition=false){
     const load=activeLoad;activeLoad=null;
     load?.wake?.();
     if(load?.signin)emit('signin-closed');
+    if(!keepTransition)releaseTransition();
     return true;
   }
   async function loadTrack(url){
-    cancelLoad();
+    cancelLoad(true);
     const load=activeLoad={};
-    async function until(fn,ms){
-      const end=Date.now()+ms;
-      while(load===activeLoad&&Date.now()<end){
-        if(fn())return true;
-        await new Promise(resolve=>{
-          const timer=setTimeout(resolve,100);
-          load.wake=()=>{clearTimeout(timer);resolve();};
-        });
-        load.wake=null;
+    const path=transitionPath(url),beforePath=trackPath();
+    if(beforePath!==path||transition)holdTrack(url,false);
+    try{const result=await openTrack();return load===activeLoad?result:false;}
+    finally{if(load===activeLoad){if(load.started)releaseTransition(true);else releaseTransition();}}
+    async function openTrack(){
+      async function until(fn,ms){
+        const end=Date.now()+ms;
+        while(load===activeLoad&&Date.now()<end){
+          if(fn())return true;
+          await new Promise(resolve=>{
+            const timer=setTimeout(resolve,100);
+            load.wake=()=>{clearTimeout(timer);resolve();};
+          });
+          load.wake=null;
+        }
+        return false;
       }
-      return false;
-    }
-    const path=new URL(url).pathname.replace(/\/$/,'');
-    if(trackPath()===path)return true;
-    const from=location.pathname+location.search+location.hash,y=scrollY;
-    const browsing=here()!==path&&here()!==trackPath()&&!location.pathname.startsWith('/n/');
-    const started=()=>trackPath()===path&&uiPlaying()&&(!audio||!audio.paused);
-    const done=()=>{if(load!==activeLoad)return false;if(browsing&&here()===path)goBack(from,y,load,until);return true;}; // don't hold up sync for the trip back
-    if(here()!==path){
-      const old=hero();
-      // Stay in whichever design this page uses: a redesign page links to /n/<artist>/<track>.
-      const a=document.createElement('a');a.href=(location.pathname.startsWith('/n/')?'/n':'')+path+location.hash;a.hidden=true;
-      document.body.append(a);a.click();a.remove();
-      // A slow connection or laptop can take well over 6 s to render a track page: wait up to 20 s.
-      if(!await until(()=>here()===path,20000))return load===activeLoad&&'the page did not open';
-      // SoundCloud changes the URL ~0.4 s before the new page renders: wait for the old track's button to be replaced.
-      if(old&&!await until(()=>!old.isConnected||(hero(path)&&hero(path)!==old),20000))return load===activeLoad&&'the page did not open';
-    }
-    if(!await until(()=>hero(path),20000))return load===activeLoad&&'no play button on the page';
-    // Resolve only once the new track is really playing; a pause sent mid-switch gets undone by SoundCloud.
-    for(let attempt=0;attempt<3;attempt++){
+
+      let readySince=0;
+      const started=()=>{
+        if(trackPath()!==path||!uiPlaying()||audio?.paused||getState()?.waiting){readySince=0;return false;}
+        // Cached tracks can resume the same source without another metadata event.
+        // Require the selected track to remain ready across polling samples instead.
+        if(!readySince)readySince=Date.now();
+        return Date.now()-readySince>=200;
+      };
+      const done=()=>{if(load!==activeLoad)return false;load.started=true;return true;};
+      if(trackPath()===path&&await until(started,500))return done();
+      let native=nativePlayback();
+      if(!native){const button=inlinePlay(path);if(button){if(!heroOn(button))button.click();if(await until(started,3000))return done();}}
       if(load!==activeLoad)return false;
-      const h=hero(path);
-      if(h&&!heroOn(h))h.click();
-      if(await until(started,3000))return done();
-      // SoundCloud took the click (its button shows pause) but the track isn't on yet: an audio ad or a slow load. Wait.
-      if(heroOn(hero(path))&&await until(started,45000))return done();
-      // Signed-out visitors get a sign-in popup on their first play. Leave it to them; press play again once it's closed.
+      await until(()=>{native=nativePlayback();return !!native;},15000);
       if(load!==activeLoad)return false;
-      if(shown(q(SEL.authModal))){
-        load.signin=true;emit('signin');
-        await until(()=>!shown(q(SEL.authModal)),60000);
+      if(!native)return 'in-place playback is unavailable; open this track on SoundCloud and press play';
+      const parts=path.slice(1).split('/');
+      let sound;
+      try{
+        sound=await native.Sound.resolve(parts[0],parts[1]);
+        sound.hold();
         if(load!==activeLoad)return false;
-        load.signin=false;emit('signin-closed');
-      }
+        // Never request a skip of an ad already in progress.
+        if(!await until(()=>!native.ads.isAdBreakActive(),75000))return false;
+        // Never await the gate: if SoundCloud drops the callback it may never settle. The wait below bounds it.
+        let refused;
+        Promise.resolve(native.gate.playWithSignupWall(()=>{
+          if(load!==activeLoad||load.expired||native.ads.isAdBreakActive())return;
+          // The restored bottom player can be ready before a page layout mounts.
+          // Layout information is optional playback context, not a readiness gate.
+          let layoutInfo;try{layoutInfo=native.layout?.getCurrentLayoutInfo();}catch{}
+          native.manager.playSource(sound,sound,{restoreUrl:location.pathname+location.search,sourceInfo:{},...(layoutInfo?{layoutInfo}:{})},{userInitiated:true});
+        })).catch(error=>{refused=error;});
+        if(await until(()=>{
+          if(refused)throw refused;
+          const signin=shown(q(SEL.authModal));
+          if(signin!==!!load.signin){load.signin=signin;emit(signin?'signin':'signin-closed');}
+          return started();
+        },75000))return done();
+        load.expired=true;
+        return 'SoundCloud did not start the selected track';
+      }catch(error){
+        const status=Number(error?.status||error?.statusCode);
+        return 'SoundCloud could not load this track in place'+(Number.isInteger(status)&&status>0?' (status '+status+')':'');
+      }finally{sound?.release();}
+
     }
-    return'it did not start playing';
   }
 
   function emit(reason){dispatchEvent(new CustomEvent('jam:change',{detail:JSON.stringify({reason,state:getState()})}));}
@@ -253,7 +397,7 @@
   let lastPath=null;
   setInterval(()=>{const p=trackPath();if(p&&p!==lastPath){lastPath=p;emit('track');}},500);
 
-  const api={getState,getAvatar,play,pause,seek,loadTrack,cancelLoad};
+  const api={getState,getAvatar,play,pause,seek,loadTrack,cancelLoad,setEndPlan,holdTrack};
   addEventListener('jam:cmd',async e=>{
     let m;try{m=JSON.parse(e.detail);}catch{return;}
     const fn=api[m?.fn];if(!fn)return;

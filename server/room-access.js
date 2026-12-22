@@ -1,7 +1,14 @@
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
+
+// The invite code is a hash of a secret only the host's tab holds, so after a server restart that tab can prove the
+// room was its own and reopen it under the same invite. Guests know the code, never the secret.
+// shortcut: a past host still knows the secret after handing over; removing a listener makes a new one.
+function roomId(secret){
+  return createHash('sha256').update(secret).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/,'$1-$2-$3-$4-$5');
+}
 
 function welcome(room,peer){
-  return {type:'welcome',room:room.id,host:!!peer.host,key:peer.host?room.key:undefined,
+  return {type:'welcome',room:room.id,host:!!peer.host,key:peer.host?room.key:undefined,restore:peer.host?room.restore:undefined,
     roomAccess:peer.roomAccess||undefined,resume:peer.resumeToken};
 }
 
@@ -20,7 +27,7 @@ function removeListener(rooms,room,id){
   if(!targets.length)return false;
   for(const [token,listener] of room.guests)if(listener===id)room.guests.delete(token);
   rooms.delete(room.id);
-  room.id=randomUUID();
+  room.restore=randomUUID();room.id=roomId(room.restore);
   rooms.set(room.id,room);
   for(const peer of room.peers){
     if(peer.preview||targets.includes(peer)){
@@ -34,4 +41,4 @@ function removeListener(rooms,room,id){
   return true;
 }
 
-module.exports={welcome,rememberGuest,removeListener};
+module.exports={roomId,welcome,rememberGuest,removeListener};

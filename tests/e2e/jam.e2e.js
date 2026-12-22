@@ -154,15 +154,15 @@ async function clearOverlays(page){
       const before=await player(host,'getState');
       await host.locator('#jam-extension-root #peopleToggle').click();
       await host.locator('#jam-extension-root #name').click();
-      await host.keyboard.type('Fran 05');await host.keyboard.press('Enter');
+      await host.keyboard.type('Alex 05');await host.keyboard.press('Enter');
       await new Promise(r=>setTimeout(r,600));
       const after=await player(host,'getState');
-      assert.equal(await host.locator('#jam-extension-root #name').inputValue(),'Fran 05');
-      // Once named, the field folds away to "You’re Fran 05 · Change name".
+      assert.equal(await host.locator('#jam-extension-root #name').inputValue(),'Alex 05');
+      // Once named, the field folds away to "You’re Alex 05 · Change name".
       assert.ok(await host.locator('#jam-extension-root #name').isHidden(),'name field still shown after naming');
-      assert.equal(await host.locator('#jam-extension-root #myname').textContent(),'Fran 05');
+      assert.equal(await host.locator('#jam-extension-root #myname').textContent(),'Alex 05');
       assert.ok(after.playing&&after.position>=before.position,'no pause or jump: '+before.position.toFixed(1)+' -> '+after.position.toFixed(1));
-      await waitFor(async()=>(await guest.locator('#jam-extension-root #people').textContent()).includes('Fran 05'),3000,'name on guest');
+      await waitFor(async()=>(await guest.locator('#jam-extension-root #people').textContent()).includes('Alex 05'),3000,'name on guest');
       // Space on a focused panel button presses that button, not SoundCloud's play/pause.
       await host.locator('#jam-extension-root #hype').focus();await host.keyboard.press('Space');
       await waitFor(async()=>await host.locator('#jam-extension-root #say').textContent()==='Hype!',3000,'hype by keyboard');
@@ -196,7 +196,7 @@ async function clearOverlays(page){
     await step('playing a second copy of the current track restarts it for both listeners',async()=>{
       if(await guest.locator('#jam-extension-root #url').isHidden())await guest.locator('#jam-extension-root #addToggle').click();
       await guest.locator('#jam-extension-root #url').fill(TRACK_A);
-      await clearOverlays(guest);await guest.locator('#jam-extension-root #add button').click();
+      await clearOverlays(guest);await guest.locator('#jam-extension-root #addForm button').click();
       const play=host.locator('#jam-extension-root #queue li button').first();
       await play.waitFor({timeout:6000});
       assert.ok((await player(host,'getState')).position>5);
@@ -210,7 +210,7 @@ async function clearOverlays(page){
     await step('guest queues a track by link, host sees it',async()=>{
       if(await guest.locator('#jam-extension-root #url').isHidden())await guest.locator('#jam-extension-root #addToggle').click();
       await guest.locator('#jam-extension-root #url').fill(TRACK_B);
-      await clearOverlays(guest);await guest.locator('#jam-extension-root #add button').click();
+      await clearOverlays(guest);await guest.locator('#jam-extension-root #addForm button').click();
       const item=()=>host.locator('#jam-extension-root #queue li').first().textContent();
       await waitFor(async()=>(await item()).toLowerCase().includes('cumbia'),6000,'queued on host');
       // The queue shows SoundCloud's title, not the link's last part.
@@ -219,9 +219,10 @@ async function clearOverlays(page){
     });
     await step('host plays the queued track, both switch without reload',async()=>{
       trace=p=>p.evaluate(()=>{window.__noReload=1;window.__trace=[];const t0=Date.now();
-        addEventListener('jam:cmd',e=>{const m=JSON.parse(e.detail);if(m.fn!=='getState')window.__trace.push((Date.now()-t0)+' cmd '+m.fn+' '+(m.args||[]).join(',').slice(-30));});
+        addEventListener('jam:cmd',e=>{const m=JSON.parse(e.detail);if(!['getState','setEndPlan'].includes(m.fn))window.__trace.push((Date.now()-t0)+' cmd '+m.fn+' '+(m.args||[]).join(',').slice(-30));});
         addEventListener('jam:change',e=>{const m=JSON.parse(e.detail);window.__trace.push((Date.now()-t0)+' chg '+m.reason+' '+(m.state?.url||'').slice(-12)+' '+m.state?.position?.toFixed(2)+(m.state?.playing?' ▶':' ⏸'));});});
       await trace(host);await trace(guest);
+      const browsingBefore=await Promise.all([host,guest].map(p=>p.url()));
       await host.locator('#jam-extension-root #queue li button').first().click();
       try{
         const onB=p=>async()=>{const s=await player(p,'getState');return s.url===TRACK_B&&s.playing&&s.position>1;};
@@ -231,10 +232,12 @@ async function clearOverlays(page){
         const dump=async p=>JSON.stringify({panel:await panelText(p),trace:await p.evaluate(()=>window.__trace)});
         throw new Error(e.message+' HOST='+await dump(host)+' GUEST='+await dump(guest));
       }
+      assert.deepEqual(await Promise.all([host,guest].map(p=>p.url())),browsingBefore,'track changes must not route either browsing page');
       assert.equal(await host.evaluate(()=>window.__noReload),1);assert.equal(await guest.evaluate(()=>window.__noReload),1);
       return{gap:await settle(host,guest)};
     });
     await step('guest hypes, both motion preferences get anonymous feedback',async()=>{
+      await Promise.all([host,guest].map(p=>waitFor(async()=>(await p.locator('#jam-extension-root #info').textContent())==='2 listening',6000,'playback recovered before reaction check')));
       await host.emulateMedia({reducedMotion:'reduce'});
       await guest.emulateMedia({reducedMotion:'no-preference'});
       await guest.getByRole('button',{name:'Hype'}).click();
@@ -248,7 +251,7 @@ async function clearOverlays(page){
     await step('guest pauses with SoundCloud’s button and is left alone; Resync brings them back',async()=>{
       // Record what jam.js asks the player to do and what the player reports, to explain a failure.
       await guest.evaluate(()=>{window.__trace=[];const t0=Date.now();
-        addEventListener('jam:cmd',e=>{const m=JSON.parse(e.detail);if(m.fn!=='getState')window.__trace.push((Date.now()-t0)+' cmd '+m.fn+' '+(m.args||[]).join(','));});
+        addEventListener('jam:cmd',e=>{const m=JSON.parse(e.detail);if(!['getState','setEndPlan'].includes(m.fn))window.__trace.push((Date.now()-t0)+' cmd '+m.fn+' '+(m.args||[]).join(','));});
         addEventListener('jam:change',e=>{const m=JSON.parse(e.detail);window.__trace.push((Date.now()-t0)+' chg '+m.reason+' '+m.state?.position?.toFixed(2)+'/'+m.state?.duration?.toFixed(1));});});
       await new Promise(r=>setTimeout(r,2000));
       await guest.locator('.playControl').click();
@@ -269,26 +272,47 @@ async function clearOverlays(page){
     await step('track ends, the queued track plays next for both, even if SoundCloud autoplays',async()=>{
       if(await guest.locator('#jam-extension-root #url').isHidden())await guest.locator('#jam-extension-root #addToggle').click();
       await guest.locator('#jam-extension-root #url').fill(TRACK_A);
-      await clearOverlays(guest);await guest.locator('#jam-extension-root #add button').click();
+      await clearOverlays(guest);await guest.locator('#jam-extension-root #addForm button').click();
       await waitFor(async()=>await host.locator('#jam-extension-root #queue li button').count()>0,6000,'queued on host');
       await trace(host);await trace(guest);
+      // Observe media mute state, not just eventual synchronization: wrong-song audio is the regression.
+      for(const page of [host,guest])await page.evaluate(target=>{
+        window.__handoffAudit=[];window.__handoffRequested=false;addEventListener('jam:cmd',e=>{const m=JSON.parse(e.detail);if(['loadTrack','holdTrack'].includes(m.fn)&&m.args?.[0]===target)window.__handoffRequested=true;});const watched=new WeakSet(),original=HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play=function(){
+          const result=original.apply(this,arguments);
+          const sample=()=>{const path=document.querySelector('.playbackSoundBadge__titleLink')?.getAttribute('href');
+            if(path&&!this.paused&&window.__handoffAudit.length<400)window.__handoffAudit.push({path,muted:this.muted,volume:this.volume,position:this.currentTime,requested:window.__handoffRequested});};
+          if(!watched.has(this)){watched.add(this);for(const event of ['playing','timeupdate','volumechange'])this.addEventListener(event,sample);}
+          sample();return result;
+        };
+      },TRACK_A);
       const {duration}=await player(host,'getState');
       await player(host,'seek',duration-4);
       const onA=p=>async()=>{const s=await player(p,'getState');return s.url===TRACK_A&&s.playing&&s.position>1;};
       try{
         await waitFor(onA(host),20000,'host playing the queued track after the end');
-        await waitFor(onA(guest),20000,'guest playing the queued track after the end');
         // In Chrome, SoundCloud's autoplay can replace the queued track about a second later. Do that to the host:
         // the room must keep the queued track, not switch everyone to SoundCloud's pick.
-        await player(host,'loadTrack',TRACK_B);
+        const forced=await host.evaluate(()=>{
+          const control=document.querySelector('.skipControl__next,button[aria-label="Next"],button[title="Next"]');
+          if(!control||control.disabled)return false;control.click();return true;
+        });
+        assert.ok(forced,'native SoundCloud next control available for late-autoplay simulation');
         await new Promise(r=>setTimeout(r,4000));
         await waitFor(onA(host),15000,'host back on the queued track after SoundCloud autoplay');
         await waitFor(onA(guest),15000,'guest still on the queued track after host autoplay');
+        for(const page of [host,guest]){
+          const audit=await page.evaluate(()=>window.__handoffAudit);
+          assert.ok(audit.length,'media playback was observed during handoff');
+          const wrong=audit.filter(sample=>sample.path!==new URL(TRACK_A).pathname&&!sample.muted&&(sample.path!==new URL(TRACK_B).pathname||sample.requested));
+          assert.deepEqual(wrong,[],'an unrelated track became audible during the queued handoff');
+          assert.ok(audit.some(sample=>sample.path===new URL(TRACK_A).pathname&&!sample.muted&&sample.volume>0),'queued audio was restored');
+        }
+        return{gap:await settle(host,guest)};
       }catch(e){
         const dump=async p=>JSON.stringify({panel:await panelText(p),now:await player(p,'getState'),trace:await p.evaluate(()=>window.__trace)});
         throw new Error(e.message+' HOST='+await dump(host)+' GUEST='+await dump(guest));
       }
-      return{gap:await settle(host,guest)};
     });
     await step('guest browsing search results: the next track plays and the guest stays on the page',async()=>{
       // In-app, like clicking SoundCloud's search: the room stays (it is kept in the tab, not only in the address).
@@ -297,7 +321,7 @@ async function clearOverlays(page){
       await guest.evaluate(()=>scrollTo(0,600));
       if(await guest.locator('#jam-extension-root #url').isHidden())await guest.locator('#jam-extension-root #addToggle').click();
       await guest.locator('#jam-extension-root #url').fill(TRACK_B);
-      await clearOverlays(guest);await guest.locator('#jam-extension-root #add button').click();
+      await clearOverlays(guest);await guest.locator('#jam-extension-root #addForm button').click();
       await waitFor(async()=>await host.locator('#jam-extension-root #queue li button').count()>0,6000,'queued on host');
       await host.locator('#jam-extension-root #queue li button').first().click();
       const onB=p=>async()=>{const s=await player(p,'getState');return s.url===TRACK_B&&s.playing&&s.position>1;};
@@ -323,13 +347,13 @@ async function clearOverlays(page){
     await step('listeners hand hosting back and forth while staying in sync',async()=>{
       for(const [from,to] of [[host,guest],[guest,host]]){
         await from.bringToFront();
-        const controls=from.locator('#jam-extension-root #roomControls');
+        const controls=from.locator('#jam-extension-root #peopleSheet');
         if(await controls.isHidden())await from.locator('#jam-extension-root #peopleToggle').click();
-        await controls.locator('#hostTarget').selectOption({index:1},{timeout:8000});
+        await controls.locator('.person-actions summary').first().click({timeout:8000});
         from.once('dialog',d=>d.accept());
-        await controls.getByRole('button',{name:'Transfer',exact:true}).click();
+        await controls.getByRole('button',{name:'Make host',exact:true}).click();
         await waitFor(async()=>/hosting/i.test(await to.locator('#jam-extension-root #msg').textContent()),5000,'new host status');
-        await controls.waitFor({state:'hidden'});
+        await controls.locator('.person-actions').waitFor({state:'detached'});
         assert.equal((await player(to,'getState')).url,TRACK_B);
         await settle(host,guest);
       }
@@ -345,9 +369,25 @@ async function clearOverlays(page){
       assert.doesNotMatch(guest.url(),/#jam=/);
       await host.getByRole('button',{name:'Start Jam'}).click();
       await waitFor(async()=>(await panelText(host)).includes('hosting'),10000,'hosting again');
-      await guest.goto(host.url(),{waitUntil:'domcontentloaded'});
+      await host.bringToFront();
+      await host.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:'https://soundcloud.com'});
+      await host.locator('#jam-extension-root #copy').click();
+      await waitFor(async()=>(await host.locator('#jam-extension-root #copy').textContent()).includes('Copied'),3000,'invite written to clipboard');
+      const freshInvite=await host.evaluate(()=>navigator.clipboard.readText());
+      assert.equal(new URL(freshInvite).origin,'https://soundcloud.com');
+      await guest.goto(freshInvite,{waitUntil:'domcontentloaded'});
+      await guest.bringToFront();
+      await guest.evaluate(()=>{
+        window.__joinReplies=[];const ids=new Set();
+        addEventListener('jam:cmd',e=>{const m=JSON.parse(e.detail);if(m.fn==='loadTrack')ids.add(m.id);});
+        addEventListener('jam:reply',e=>{const m=JSON.parse(e.detail);if(ids.has(m.id))window.__joinReplies.push(m.result);});
+      });
       await guest.getByRole('button',{name:'Join & listen'}).click({timeout:20000});
-      await waitFor(async()=>(await panelText(guest)).includes('Listening with the host'),20000,'guest in the new Jam');
+      await waitFor(async()=>{
+        const close=guest.locator('button.modal__closeButton');
+        if(await close.isVisible())await close.click({timeout:1000}).catch(()=>{});
+        const p=await player(guest,'getState');return p?.url===TRACK_B&&p.playing;
+      },30000,'guest playing the new Jam track after SoundCloud prompts').catch(async e=>{throw new Error(e.message+' panel='+await panelText(guest)+' toast='+await guest.locator('#jam-extension-root #toast').textContent()+' replies='+JSON.stringify(await guest.evaluate(()=>window.__joinReplies))+' state='+JSON.stringify(await player(guest,'getState')));});
       let gap2;try{gap2=await settle(host,guest);}
       catch(e){throw new Error(e.message+' HOST='+host.url()+' '+JSON.stringify(await player(host,'getState'))+' GUEST='+guest.url()+' '+JSON.stringify(await player(guest,'getState')));}
       return{gap:gap2,detail:'told after '+toldMs+' ms'};
@@ -361,6 +401,7 @@ async function clearOverlays(page){
     });
   }catch(e){if(!results.some(r=>!r.ok))results.push({step:'browser setup',ok:false,error:e.message});}
   finally{
+    if(process.env.JAM_RESULTS)fs.writeFileSync(process.env.JAM_RESULTS,JSON.stringify(results,null,2));
     console.table(results.map(r=>({step:r.step,ok:r.ok?'pass':'FAIL',ms:r.ms,gap:r.gap??'',detail:r.error||r.joinToAudioMs&&('audio after '+r.joinToAudioMs+' ms'+(r.signinPopup?', incl. sign-in popup':''))||r.detail||r.noticedMs&&('noticed after '+r.noticedMs+' ms')||''})));
     for(const c of contexts)await c.close().catch(()=>{});
     for(const p of profiles)fs.rmSync(p,{recursive:true,force:true});

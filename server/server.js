@@ -5,7 +5,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {randomUUID} = require('node:crypto');
 const {WebSocketServer} = require('ws');
-const {welcome,rememberGuest,removeListener} = require('./room-access');
+const {roomId,welcome,rememberGuest,removeListener} = require('./room-access');
 
 const EXTENSION_ORIGINS = new Set(['https://soundcloud.com']);
 // soundcloud.com/<user>/<this> are profile or listing pages, not tracks.
@@ -33,6 +33,13 @@ async function resolveShort(url){
     try{u=new URL(to,u);}catch{return null;}
   }
   return u.host==='on.soundcloud.com'?null:u.href;
+}
+// Tracks the host's tab hands back after a restart keep their ids, so nobody's player restarts the song.
+function restoredTrack(t){
+  const track=cleanTrack(t);if(!track)return null;
+  if(/^[\da-f-]{36}$/.test(t.id))track.id=t.id;
+  const addedBy=cleanName(t.addedBy);if(addedBy)track.addedBy=addedBy;
+  return track;
 }
 const seconds=v=>Number.isFinite(v)&&v>=0?v:null;
 // A display name: plain text, no control or text-direction characters, at most 20 characters.
@@ -88,7 +95,8 @@ const server=http.createServer((req,res)=>{
   res.writeHead(404);res.end();
 });
 const rooms=new Map(),connections=new Map(); // open connections per visitor address
-const ws=new WebSocketServer({server,maxPayload:4096});
+// Big enough for a host's tab to hand back a full 40-track queue.
+const ws=new WebSocketServer({server,maxPayload:65536});
 function position(r){
   const p=r.position+(r.playing?(Date.now()-r.anchor)/1000:0);
   return r.track.duration?Math.min(r.track.duration,p):p;
@@ -99,10 +107,9 @@ function broadcast(r,only){
   const active=members(r);
   r.peak=Math.max(r.peak,active.length);
   const people=active.map(s=>({id:s.canHost?s.listenerId:undefined,listenerId:s.listenerId,name:nameOf(s),host:!!s.host,avatar:s.avatar}));
-  const data=JSON.stringify({type:'state',track:r.track,queue:r.queue,playing:r.playing,position:position(r),at:Date.now(),listeners:active.length,reactions:[],hostOnline:active.some(s=>s.host),guestQueueOpen:r.guestQueueOpen,locked:r.locked,people});
+  const data=JSON.stringify({type:'state',track:r.track,queue:r.queue,playing:r.playing,position:position(r),at:Date.now(),listeners:active.length,hostOnline:active.some(s=>s.host),guestQueueOpen:r.guestQueueOpen,locked:r.locked,people});
   for(const s of only?[only]:r.peers)s.send(data);
 }
-// shortcut: reactions:[] above is only for extensions up to v0.2.4, which crash on a state without it; drop it once friends updated.
 ws.on('connection',(s,req)=>{
   // ws emits 'error' for a bad frame (e.g. over maxPayload); without a listener that crashes the server. ws closes the socket itself.
   s.on('error',()=>{});
@@ -119,7 +126,7 @@ ws.on('connection',(s,req)=>{
   if((connections.get(addr)||0)>=10)return s.close(1008);
   connections.set(addr,(connections.get(addr)||0)+1);
   s.on('close',()=>{const n=connections.get(addr)-1;if(n>0)connections.set(addr,n);else connections.delete(addr);});
-  let r,burst=0,last=Date.now(),hypeAt=0;s.seen=Date.now();
+  let r,burst=0,last=Date.now(),hypeAt=0,lookingUp=false;s.seen=Date.now();
   s.on('pong',()=>{s.seen=Date.now();});
   const error=(message,code)=>s.send(JSON.stringify({type:'error',message,code}));
   s.on('message',raw=>{
@@ -136,20 +143,26 @@ ws.on('connection',(s,req)=>{
         if(!r&&m.roomAccess===true&&(typeof m.resume==='string'||typeof m.key==='string')){
           r=[...rooms.values()].find(room=>m.key===room.key||room.guests.has(m.resume));
         }
-        if(!r)return error('This Jam has ended. Ask the host for a new link.');
       }
-      else{
+      const restoring=!r&&typeof m.restore==='string'&&roomId(m.restore)===m.room;
+      if(m.room&&!r&&!restoring)return error('This Jam has ended. Ask the host for a new link.','gone');
+      if(!r){
         if(rooms.size>=1000)return error('Too many Jams right now. Try again later.');
         if([...rooms.values()].filter(x=>x.owner===s.addr).length>=3)return error('You already have 3 Jams open. End one before starting another.');
-        const track=cleanTrack(m.track);
+        const track=restoring?restoredTrack(m.track):cleanTrack(m.track);
         if(!track)return error('Open a SoundCloud track before starting a Jam.');
-        r={id:randomUUID(),key:randomUUID(),track,queue:[],guestQueueOpen:true,locked:false,guests:new Map(),position:0,anchor:Date.now(),playing:!!m.playing,peers:new Set(),created:Date.now(),peak:0,owner:s.addr};
+        const restore=restoring?m.restore:randomUUID();
+        r={id:roomId(restore),restore,key:randomUUID(),track,queue:[],guestQueueOpen:true,locked:false,guests:new Map(),position:0,anchor:Date.now(),playing:!!m.playing,peers:new Set(),created:Date.now(),peak:0,owner:s.addr};
+        if(restoring){
+          if(Array.isArray(m.queue))r.queue=m.queue.slice(0,40).map(restoredTrack).filter(Boolean);
+          r.guestQueueOpen=m.guestQueueOpen!==false;r.locked=m.locked===true;
+        }
         anchor(r,seconds(m.position)??0);
         rooms.set(r.id,r);s.host=true;
       }
       s.host=!!s.host||m.key===r.key;
       const resumed=!s.host&&m.roomAccess===true&&r.guests.get(m.resume);
-      if(r.locked&&!s.host&&!resumed){r=null;return error('This Jam is locked. Ask the host to unlock it.');}
+      if(r.locked&&!s.host&&!resumed){r=null;return error('This Jam is locked. Ask the host to unlock it.','locked');}
       s.name=cleanName(m.name);
       s.listenerId=resumed||randomUUID();
       s.roomAccess=m.roomAccess===true;
@@ -158,12 +171,11 @@ ws.on('connection',(s,req)=>{
       // Older clients don't distinguish previews. New guests opt in on Join.
       s.preview=!s.host&&!resumed&&m.preview===true;
       r.peers.add(s);
-      if(resumed){
-        for(const peer of r.peers)if(peer!==s&&peer.resumeToken===s.resumeToken&&!peer.host){
-          r.peers.delete(peer);
-          peer.send(JSON.stringify({type:'replaced'}));
-          peer.close(4001);
-        }
+      // One tab per person: the newest wins. A duplicated host tab copies the host key, and two hosts would fight.
+      for(const peer of r.peers)if(peer!==s&&(s.host?peer.host&&peer.roomAccess:resumed&&peer.resumeToken===s.resumeToken&&!peer.host)){
+        r.peers.delete(peer);
+        peer.send(JSON.stringify({type:'replaced'}));
+        peer.close(4001);
       }
       if(!s.host&&!s.preview)r.hadGuest=true;
       rememberGuest(r,s);
@@ -200,8 +212,11 @@ ws.on('connection',(s,req)=>{
         return error('The queue is full.');
       }
       if(typeof m.url==='string'&&m.url.startsWith('https://on.soundcloud.com/')){
+        if(lookingUp)return error('Still opening your last link. Try again in a moment.');
+        lookingUp=true;
         const room=r,queue=r.queue;
         return resolveShort(m.url).then(url=>{
+          lookingUp=false;
           const track=url&&cleanTrack({url,title:m.title,artist:m.artist});
           if(!track)return error('That SoundCloud link doesn’t open a track.');
           if(!rooms.has(room.id)||!room.peers.has(s)||room.queue!==queue)return;
@@ -236,7 +251,7 @@ ws.on('connection',(s,req)=>{
             peer.send(JSON.stringify({type:'role',host:false,name:nameOf(target),resume:rememberGuest(r,peer)}));
           }
         }
-        target.send(JSON.stringify({type:'role',host:true,key:r.key}));
+        target.send(JSON.stringify({type:'role',host:true,key:r.key,restore:r.restore}));
       }
       else if(m.type==='guestQueue'&&typeof m.open==='boolean')r.guestQueueOpen=m.open;
       else if(m.type==='clearQueue')r.queue=[];

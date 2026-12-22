@@ -104,19 +104,19 @@ test('guests follow the host; guest transport commands are ignored',async()=>{
 });
 
 test('queue credits use the submitting listener’s Jam name for each copy',async()=>{
-  const {h,welcome}=await hostRoom({name:'Fran'});
+  const {h,welcome}=await hostRoom({name:'Alex'});
   const g=client();await g.open();g.send({type:'enter',room:welcome.room,name:'Ana'});
   await g.next('state');await h.next('state');
-  g.send({type:'add',url:TRACK.url,direct:true,addedBy:'Fran'});
+  g.send({type:'add',url:TRACK.url,direct:true,addedBy:'Alex'});
   assert.equal((await h.next('state')).queue[0].addedBy,'Ana');
   await g.next('state');
   h.send({type:'add',url:TRACK.url});
-  assert.deepEqual((await g.next('state')).queue.map(t=>t.addedBy),['Ana','Fran']);
+  assert.deepEqual((await g.next('state')).queue.map(t=>t.addedBy),['Ana','Alex']);
   g.s.close();h.s.close();
 });
 
 test('host transfer rotates the key and hands over room controls without restarting playback',async t=>{
-  const {h,welcome,state}=await hostRoom({name:'Fran',roomAccess:true});
+  const {h,welcome,state}=await hostRoom({name:'Alex',roomAccess:true});
   const guest=client();
   t.after(()=>{for(const p of [h,guest])p.s.terminate();});
   await guest.open();
@@ -242,13 +242,13 @@ test('host track change, same-track duration update, queue and next',async()=>{
 });
 
 test('hype reaches everyone in the room without saying who, one a second per person',async()=>{
-  const {h,welcome}=await hostRoom({name:'Fran'});
+  const {h,welcome}=await hostRoom({name:'Alex'});
   const g=client();await g.open();g.send({type:'enter',room:welcome.room,name:'Ana'});await g.next('state');await h.next('state');
   g.send({type:'hype'});g.send({type:'hype'});g.send({type:'hype'});
   assert.deepEqual(await h.next('hype'),{type:'hype'},'no name');await g.next('hype'); // the sender sees it too
   h.send({type:'ping',sent:1});await h.next('pong');
   assert.equal(h.inbox.filter(m=>m.type==='hype').length,0,'extra hypes within a second are dropped');
-  h.send({type:'hype',big:true,name:'Fran'});
+  h.send({type:'hype',big:true,name:'Alex'});
   assert.deepEqual(await g.next('hype'),{type:'hype',big:true});
   assert.deepEqual(await h.next('hype'),{type:'hype',big:true});
   g.s.close();h.s.close();
@@ -280,6 +280,64 @@ test('an old host connection closing after the host reconnected keeps the room p
   back.s.close();g.s.close();
 });
 
+test('a duplicated host tab replaces the first one, so a room never has two hosts',async t=>{
+  const {h,welcome}=await hostRoom({roomAccess:true});
+  const g=client();await g.open();g.send({type:'enter',room:welcome.room});await g.next('state');
+  const copy=client();await copy.open();t.after(()=>{for(const p of [h,g,copy])p.s.terminate();});
+  copy.send({type:'enter',room:welcome.room,key:welcome.key,roomAccess:true});
+  assert.equal((await copy.next('welcome')).host,true);
+  await h.next('replaced');
+  const s=await g.next('state');
+  assert.deepEqual([s.people.filter(p=>p.host).length,s.listeners,s.playing],[1,2,true]);
+});
+
+test('after a restart only the host’s tab can reopen the Jam, with its invite, tracks and settings',async t=>{
+  const {h,welcome}=await hostRoom({roomAccess:true});
+  const peers=[h];t.after(()=>peers.forEach(p=>p.s.terminate()));
+  const enter=async m=>{const p=client();peers.push(p);await p.open();p.send({type:'enter',room:welcome.room,roomAccess:true,...m});return p;};
+  const seat=(await (await enter({name:'Ana'})).next('welcome'));
+  assert.equal(seat.restore,undefined,'guests never get the secret');
+  await h.next('state');
+  h.send({type:'add',url:'https://soundcloud.com/artist/two',title:'Two'});
+  const before=await h.next('state');
+  rooms.clear(); // what a restart does
+  const saved={track:before.track,queue:[...before.queue,{url:'https://evil.com/a/b'}],playing:true,position:70,guestQueueOpen:false};
+  assert.equal((await (await enter({resume:seat.resume})).next('error')).code,'gone');
+  assert.equal((await (await enter({...saved,restore:welcome.room})).next('error')).code,'gone','the invite code is not enough');
+  assert.equal(rooms.size,0);
+  const back=await enter({...saved,restore:welcome.restore});
+  const again=await back.next('welcome'),state=await back.next('state');
+  assert.deepEqual([again.host,again.room],[true,welcome.room]);
+  assert.deepEqual([state.track.id,state.queue,state.playing,state.guestQueueOpen],[before.track.id,before.queue,true,false]);
+  assert.ok(state.position>=70&&state.position<72);
+  const guest=await enter({resume:seat.resume,name:'Ana'});
+  assert.equal((await guest.next('welcome')).host,false);
+  assert.equal((await guest.next('state')).listeners,2);
+});
+
+test('a full queue of long titles fits in one restore message',async t=>{
+  const {h,welcome,state}=await hostRoom({roomAccess:true});const back=client();
+  t.after(()=>{h.s.terminate();back.s.terminate();});
+  rooms.clear();await back.open();
+  const long=i=>({url:'https://soundcloud.com/artist/track-'+i,title:'題'.repeat(200),artist:'名'.repeat(200),addedBy:'Ana'});
+  back.send({type:'enter',room:welcome.room,roomAccess:true,restore:welcome.restore,track:state.track,queue:Array.from({length:40},(_,i)=>long(i))});
+  assert.equal((await back.next('state')).queue.length,40);
+});
+
+test('phone links are looked up one at a time per listener',async t=>{
+  const real=global.fetch;let asked=0,answer;
+  global.fetch=()=>{asked++;return new Promise(r=>{answer=()=>r({headers:{get:()=>'https://soundcloud.com/a/b'}});});};
+  t.after(()=>{global.fetch=real;});
+  const {h}=await hostRoom();t.after(()=>h.s.terminate());
+  for(let i=0;i<5;i++)h.send({type:'add',url:'https://on.soundcloud.com/x'+i});
+  assert.match((await h.next('error')).message,/last link/);
+  assert.equal(asked,1);
+  answer();assert.equal((await h.next('state')).queue.length,1);
+  h.send({type:'add',url:'https://on.soundcloud.com/again'});h.send({type:'ping',sent:1});await h.next('pong');
+  assert.equal(asked,2,'free again once answered');
+  answer();await h.next('state');
+});
+
 test('empty rooms expire after 1 min without guests, 10 min with',async()=>{
   const solo=await hostRoom();
   const {h,welcome}=await hostRoom();
@@ -304,7 +362,7 @@ test('joining an unknown room gives a clear error',async()=>{
 test('a message over the size limit closes that connection only; the server keeps running',async()=>{
   const bad=client();await bad.open();
   bad.s.on('error',()=>{});
-  const closed=bad.closed();bad.s.send('x'.repeat(5000));
+  const closed=bad.closed();bad.s.send('x'.repeat(70000));
   assert.equal(await closed,1009,'closed as too big');
   const {h}=await hostRoom();h.s.close();
 });
@@ -423,12 +481,12 @@ test('names: cleaned and shown in the people list',async()=>{
   assert.equal(cleanName(42),'');
   assert.equal(cleanName('a\u2060\ufeffb'),'ab');
   assert.equal(cleanName('e\u0301\u0302\u0303\u0304'),'e\u0301\u0302','at most 2 accent marks in a row');
-  const {h,welcome}=await hostRoom({name:'Fran'});
+  const {h,welcome}=await hostRoom({name:'Alex'});
   const g=client();await g.open();
   g.send({type:'enter',room:welcome.room});
-  assert.deepEqual(peopleWithoutIds(await g.next('state')),[{name:'Fran',host:true},{name:'Guest',host:false}]);
+  assert.deepEqual(peopleWithoutIds(await g.next('state')),[{name:'Alex',host:true},{name:'Guest',host:false}]);
   g.send({type:'name',name:'Ana'});
-  assert.deepEqual((await g.next('state')).people.map(p=>p.name),['Fran','Ana']);
+  assert.deepEqual((await g.next('state')).people.map(p=>p.name),['Alex','Ana']);
   g.s.close();h.s.close();
 });
 
@@ -465,7 +523,7 @@ test('the host ends the Jam: everyone is told and the room is gone',async()=>{
 
 test('a finished Jam logs one usage line with no room code, name or track',async t=>{
   const lines=[];t.mock.method(console,'log',l=>lines.push(String(l)));
-  const {h,welcome}=await hostRoom({name:'Fran'});
+  const {h,welcome}=await hostRoom({name:'Alex'});
   const g=client();await g.open();g.send({type:'enter',room:welcome.room,name:'Ana'});await g.next('state');
   h.send({type:'end'});await g.next('ended');
   assert.equal(lines.length,1);

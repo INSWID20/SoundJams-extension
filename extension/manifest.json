@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SoundJams",
-  "version": "0.4.5",
+  "version": "0.4.12",
   "description": "Listen to SoundCloud tracks with friends, in sync. Unofficial: not made by or affiliated with SoundCloud.",
   "icons": {"16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png"},
   "action": {"default_title": "Open SoundJams"},
@@ -15,7 +15,7 @@
     },
     {
       "matches": ["https://soundcloud.com/*"],
-      "js": ["content/sync.js", "content/room-access.js", "content/jam.js"],
+      "js": ["content/sync.js", "content/room-access.js", "content/track-actions.js", "content/jam.js"],
       "run_at": "document_idle"
     }
   ]

@@ -1,4 +1,4 @@
-// End-to-end: after a server restart (every deploy), the host's panel leaves the dead room instead of freezing.
+// End-to-end: after a server restart (every deploy), the host's tab reopens the same Jam by itself.
 // Starts its own local server on port 3000. Run: node tests/e2e/restart.e2e.js (it points a temp copy of the extension there).
 const {chromium}=require('playwright-core');
 const {spawn}=require('node:child_process');
@@ -33,8 +33,13 @@ async function until(fn,ms,what){for(const end=Date.now()+ms;Date.now()<end;awai
     await page.getByRole('button',{name:'Start Jam'}).click();
     await until(async()=>(await panel()).includes('hosting'),10000,'hosting');
     console.log('before restart:',await panel());
+    const link=page.url();
     srv.kill();await wait(500);srv=await startServer();
-    await until(async()=>(await panel()).includes('with friends'),15000,'panel back to Start Jam');
+    const sockets=()=>page.locator('#jam-extension-root #roomFooter #leave').isEnabled();
+    await until(async()=>!(await sockets()),5000,'connection lost').catch(()=>{}); // it may already be back
+    await until(async()=>await sockets()&&(await panel()).includes('hosting'),15000,'the Jam to come back');
+    const invite=await fetch('http://localhost:3000/join/'+/#jam=([\w-]+)/.exec(page.url())[1]).then(r=>r.text());
+    if(page.url().split('#')[1]!==link.split('#')[1]||!invite.includes('Open Jam on SoundCloud'))throw new Error('the invite link changed or is dead');
     console.log('after restart :',await panel(),'| toast:',await toast(),'| Start Jam visible:',await page.getByRole('button',{name:'Start Jam'}).isVisible(),'| #jam in URL:',page.url().includes('#jam='));
     console.log('PASS');
   }catch(e){console.log('FAIL',e.message);process.exitCode=1;}

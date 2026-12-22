@@ -16,6 +16,3 @@ async function openJam(tab){
 }
 
 chrome.action.onClicked.addListener(tab=>{openJam(tab).catch(error=>console.warn('SoundJams toolbar:',error));});
-chrome.runtime.onInstalled.addListener(({reason})=>{
-  if(reason==='install')chrome.tabs.create({url:chrome.runtime.getURL('welcome.html')});
-});
