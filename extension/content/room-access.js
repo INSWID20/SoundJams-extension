@@ -59,7 +59,11 @@ const JamRoomAccess={
           if(action==='removeListener')button.className='remove-person';options.append(button);
         }
         menu.append(summary,options);row.append(menu);
-        menu.addEventListener('toggle',()=>{if(menu.open)for(const other of list.querySelectorAll('details[open]'))if(other!==menu)other.open=false;});
+        menu.addEventListener('toggle',()=>{
+          if(!menu.open)return;
+          for(const other of list.querySelectorAll('details[open]'))if(other!==menu)other.open=false;
+          options.scrollIntoView({block:'nearest'}); // the last listener's menu can open below the visible list
+        });
       }
       list.append(row);
     }

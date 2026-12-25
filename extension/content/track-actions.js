@@ -38,7 +38,7 @@ const JamTrackActions=(()=>{
   function style(doc){
     if(doc.getElementById('soundjams-track-style'))return;
     const el=doc.createElement('style');el.id='soundjams-track-style';
-    el.textContent='.soundjams-add{display:inline-flex!important;align-items:center;justify-content:center;flex:none;float:none!important;min-height:30px;padding:0 10px!important;margin:0 6px 0 0!important;border:1px solid #716576!important;border-radius:8px!important;background:#302534!important;color:#ffdeeb!important;font:600 12px/1.3 system-ui!important;cursor:pointer;white-space:nowrap;vertical-align:middle;box-sizing:border-box}.soundjams-add:hover:not(:disabled){background:#493444!important;border-color:#b7a7bd!important}.soundjams-add:focus-visible{outline:2px solid #f2304b!important;outline-offset:2px}.soundjams-add:disabled{cursor:default;opacity:.7}';
+    el.textContent='.soundjams-add{display:inline-flex!important;align-items:center;justify-content:center;flex:none;float:none!important;min-height:30px;padding:0 10px!important;margin:0 6px 0 0!important;border:1px solid #716576!important;border-radius:8px!important;background:#302534!important;color:#ffdeeb!important;font:600 12px/1.3 system-ui!important;cursor:pointer;white-space:nowrap;vertical-align:middle;box-sizing:border-box}.sc-button-group-medium>.soundjams-add{margin-left:6px!important}.soundjams-add:hover:not(:disabled){background:#493444!important;border-color:#b7a7bd!important}.soundjams-add:focus-visible{outline:2px solid #f2304b!important;outline-offset:2px}.soundjams-add:disabled{cursor:default;opacity:.7}';
     (doc.head||doc.documentElement).append(el);
   }
   function refresh(){

@@ -155,6 +155,22 @@ async function welcomeChecks(browser,errors){
       }
     }
   }
+  // A crowd must not push the header's buttons out of the panel or squash them.
+  await page.evaluate(()=>{
+    const s=document.querySelector('#jam-extension-root').shadowRoot,get=id=>s.getElementById(id);
+    if(get('panel').hidden)get('open').click();
+    for(const id of ['peopleToggle','copy','settingsToggle'])get(id).hidden=false;
+    get('faces').replaceChildren(...'ABCD'.split('').map(t=>Object.assign(document.createElement('span'),{textContent:t})));
+  });
+  for(const width of [2560,1905,1366,320]){
+    await page.setViewportSize({width,height:800});
+    const bad=await page.evaluate(()=>{
+      const s=document.querySelector('#jam-extension-root').shadowRoot,box=id=>s.getElementById(id).getBoundingClientRect(),panel=box('panel');
+      return['peopleToggle','copy','settingsToggle','min'].filter(id=>{const b=box(id);return b.width<28||b.left<panel.left||b.right>panel.right;});
+    });
+    assert.deepEqual(bad,[],'header buttons cut off or squashed at '+width);
+  }
+  await page.setViewportSize({width:1366,height:800});
   // The empty strip beside the folded button must not swallow clicks meant for SoundCloud.
   await page.locator('#open').click();
   await page.waitForTimeout(300);

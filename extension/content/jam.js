@@ -443,21 +443,23 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--live);outline-o
 .primary:hover{background:#fff}.primary:active{transform:scale(.97)}
 .ghost{height:32px;padding:0 10px;border-radius:16px;color:var(--dim);font-weight:500;transition:background .15s,color .15s}
 .ghost:hover{background:var(--raise);color:var(--text)}
-.icon{width:28px;height:28px;border-radius:14px;color:var(--dim);transition:background .15s,color .15s,transform .25s}
+.icon{flex:none;width:28px;height:28px;border-radius:14px;color:var(--dim);transition:background .15s,color .15s,transform .25s}
 .icon:hover{background:var(--raise);color:var(--text)}
 
 .dock.left{left:var(--inset);right:auto}
 .dock:not(.expanded) .open{touch-action:none;cursor:grab}
 .dock.dragging .open{cursor:grabbing}
-.panel{position:relative;isolation:isolate;width:100%;min-height:0;display:flex;flex-direction:column;background:#201c24;border:1px solid var(--line);border-radius:20px;
+.panel{position:relative;isolation:isolate;container-type:inline-size;width:100%;min-height:0;display:flex;flex-direction:column;background:#201c24;border:1px solid var(--line);border-radius:20px;
   box-shadow:0 18px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.35);overflow:hidden;transform-origin:100% 100%;animation:open .22s cubic-bezier(.2,.8,.2,1)}
 @keyframes open{from{opacity:0;transform:translateY(6px) scale(.98)}}
 .glow{position:absolute;inset:0 0 auto;height:190px;pointer-events:none;z-index:-1;overflow:hidden;
   background:radial-gradient(ellipse at 88% 12%,#4d364d,transparent 76%);mask-image:linear-gradient(#000 15%,transparent)}
 .glow img{width:100%;height:100%;object-fit:cover;filter:blur(25px) saturate(145%);opacity:.43;transform:scale(1.3)}
-header{display:flex;align-items:center;gap:4px;padding:9px 11px 6px;min-height:47px}
+header{display:flex;justify-content:flex-end;align-items:center;gap:4px;padding:9px 11px 6px;min-height:47px}
 header .msg{flex:1;overflow-wrap:anywhere;color:var(--text);font-weight:500}
 #peopleToggle{margin-right:auto}
+/* Narrow panel: the faces stand for People, so Invite, options and fold always fit. */
+@container(max-width:330px){#peopleToggle{font-size:0;gap:0}#faces span:nth-child(4){display:none}}
 .body{padding:12px 16px 15px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:#3A3A3C transparent}
 .msg{color:var(--dim);font-size:12.5px}
 .dot{width:8px;height:8px;border-radius:50%;background:#636366;flex:none;position:relative}
@@ -583,7 +585,7 @@ footer small{flex-basis:100%;margin-top:8px;color:var(--faint);font-size:11px}
 .pill{position:relative;flex:none;width:100%;isolation:isolate;display:flex;align-items:center;gap:4px;height:48px;padding:0 8px 0 6px;border-radius:24px;
   box-shadow:0 10px 30px rgba(0,0,0,.5),0 1px 4px rgba(0,0,0,.3)}
 .edge{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;pointer-events:none;fill:url(#pillTint);stroke:rgba(255,213,240,.18);stroke-linejoin:round}
-.pill .open{flex:1;justify-content:flex-start;min-width:0;height:36px;padding:0 12px;border-radius:18px;gap:9px}
+.pill .open{flex:1;justify-content:flex-start;min-width:0;height:36px;padding:0 10px;border-radius:18px;gap:9px}
 .pill .open:hover{background:var(--raise)}
 .pill b{font-size:14px;font-weight:650;letter-spacing:-.01em}
 .pill .info{color:var(--dim);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -636,7 +638,7 @@ footer small{flex-basis:100%;margin-top:8px;color:var(--faint);font-size:11px}
   <section class="panel" id="panel" aria-label="Jam" hidden>
     <div id="glow" class="glow" aria-hidden="true"></div>
     <header>
-      <button class="ghost" id="peopleToggle" type="button" aria-controls="peopleSheet" aria-expanded="false" hidden><span id="faces"></span>People</button>
+      <button class="ghost" id="peopleToggle" type="button" title="People" aria-controls="peopleSheet" aria-expanded="false" hidden><span id="faces"></span>People</button>
       <button class="ghost" id="copy" aria-label="Copy invite link" title="Copy invite link">${ICON.link}<span>Invite</span></button>
       <button class="icon" id="settingsToggle" type="button" aria-label="Room options" title="Room options" aria-controls="roomSettings" aria-expanded="false" hidden>•••</button>
       <button class="icon" id="min" aria-label="Fold the Jam panel">${ICON.fold}</button></header>
@@ -1139,7 +1141,7 @@ function renderStatus(){
     state&&!online()&&reconnectSince!==null&&now()-reconnectSince>=2000?'Reconnecting…':
     ending?'Ending…':
     !state?(socket?(waking()?'Waking server…':'Connecting…'):'Reconnecting…'):
-    !joined?'You’re invited':
+    !joined?'Invited':
     !state.hostOnline?'Host offline':
     signinBox&&!host?'Close sign-in box':
     stuck&&host?'Press play':

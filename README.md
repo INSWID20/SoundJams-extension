@@ -10,7 +10,7 @@ Listen to SoundCloud with friends, in sync, on the real soundcloud.com. One pers
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
 3. Press **Load unpacked** and pick the `extension` folder inside the unzipped folder.
 
-**Updating.** Open **Room options** during a Jam to check for `v0.4.14`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
+**Updating.** Open **Room options** during a Jam to check for `v0.4.15`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
 
 A step-by-step page for friends who've never loaded an extension: [`docs/install/index.html`](docs/install/index.html).
 
