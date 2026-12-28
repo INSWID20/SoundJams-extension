@@ -40,12 +40,7 @@ h1{font-size:clamp(30px,5.4vw,40px);line-height:1.12;letter-spacing:-.025em;font
 .dot{width:8px;height:8px;border-radius:50%;background:var(--live);position:relative;flex:none}
 .dot:after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--live);animation:pulse 2s ease-out infinite}
 @keyframes pulse{from{transform:scale(1);opacity:.6}to{transform:scale(2.8);opacity:0}}
-.float{position:absolute;right:44px;bottom:50px;display:flex;flex-direction:column;align-items:center;gap:3px;animation:rise 3.2s cubic-bezier(.2,.7,.3,1) infinite}
-.float i{font-style:normal;font-size:28px;line-height:1;filter:drop-shadow(0 4px 10px rgba(0,0,0,.45))}
-.float small{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:9px;background:rgba(28,28,30,.85);color:var(--dim)}
-@keyframes rise{0%{opacity:0;transform:translateY(16px) scale(.6)}15%{opacity:1;transform:translateY(-8px) scale(1.1) rotate(-4deg)}70%{opacity:1}100%{opacity:0;transform:translateY(-90px) rotate(6deg)}}
-@media (prefers-reduced-motion:reduce){.dot:after{animation:none}.float{animation:fade 3.2s ease infinite}@keyframes fade{0%,100%{opacity:0}20%,75%{opacity:1}}}
-
+@media (prefers-reduced-motion:reduce){.dot:after{animation:none}}
 h2{font-size:22px;letter-spacing:-.015em;line-height:1.25;margin:0 0 20px;font-weight:650}
 section{margin-bottom:64px}
 ol.steps{list-style:none;margin:0;padding:0;counter-reset:s;display:grid;gap:28px}
@@ -56,9 +51,6 @@ ol.steps p,ol.steps ul{margin:6px 0 0;color:var(--dim)}
 ol.steps ul{padding-left:18px}
 ol.steps li li{margin:4px 0}
 strong{color:var(--text);font-weight:600}
-.addr{display:inline-flex;align-items:center;gap:6px;margin:10px 0 2px;background:var(--well);border:1px solid var(--line);border-radius:10px;padding:4px 4px 4px 12px;font-size:14px;font-weight:500;color:var(--text)}
-.addr button{font:600 12.5px/1 -apple-system,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--raise);border:0;border-radius:8px;height:28px;padding:0 10px;cursor:pointer;transition:background .15s}
-.addr button:hover{background:var(--hover)}
 .todo{display:block;margin-top:10px;padding:10px 12px;border-radius:10px;border:1px dashed rgba(255,214,10,.45);color:var(--warn);font-size:14px}
 
 .plain{color:var(--dim);margin:0}
@@ -78,32 +70,21 @@ footer p{margin:0 0 8px}
   </div>
 
   <h1>Listen to SoundCloud with friends, at the same moment.</h1>
-  <p class="lede">A friend sent you a Jam link. Install the extension once (about two minutes), open the link, and you hear exactly what they hear. Press Hype and everyone's Jam pill bursts.</p>
+  <p class="lede">A friend sent you a Jam link. Add the extension once, open the link, and you hear exactly what they hear.</p>
 
   <div class="scene" aria-hidden="true">
     <p>On soundcloud.com, look for this in the bottom-right corner.</p>
     <div class="stage">
-      <div class="float"><i>🔥</i><small>Ana</small></div>
       <span class="pill"><span class="open"><span class="dot"></span><b>Jam</b><span class="info">Invited</span></span><span class="primary">Join &amp; listen</span></span>
     </div>
   </div>
 
   <section aria-labelledby="install">
-    <h2 id="install">Install it in three steps</h2>
+    <h2 id="install">Install it in two steps</h2>
     <ol class="steps">
       <li>
-        <h3>Get the Jam folder</h3>
-        <p>Open <a href="https://github.com/INSWID20/SoundJams-extension">the Jam page on GitHub</a>, press the green <strong>Code</strong> button, then <strong>Download ZIP</strong>. Unzip it somewhere you won’t delete it, like your Documents folder: the browser keeps loading it from there.</p>
-      </li>
-      <li>
-        <h3>Load it in Chrome or Edge</h3>
-        <p>Paste this into the address bar and press Enter:</p>
-        <div><span class="addr"><span id="addr">chrome://extensions</span><button type="button" id="copy">Copy</button></span></div>
-        <ul>
-          <li>In Edge, use <strong>edge://extensions</strong> instead.</li>
-          <li>Turn on <strong>Developer mode</strong> (a switch near the top).</li>
-          <li>Click <strong>Load unpacked</strong> and pick the <strong>extension</strong> folder inside the unzipped folder: the one that has a file named <strong>manifest.json</strong> in it.</li>
-        </ul>
+        <h3>Add SoundJams to your browser</h3>
+        <p>Open <a href="https://chromewebstore.google.com/detail/soundjams/kcbdobeeflkjamigkedmcimlkleebmij">SoundJams in the Chrome Web Store</a> on a computer and press <strong>Add to Chrome</strong>. In Edge, choose <strong>Allow extensions from other stores</strong> if it asks.</p>
       </li>
       <li>
         <h3>Open the invite link and join</h3>
@@ -114,7 +95,7 @@ footer p{margin:0 0 8px}
 
   <section aria-labelledby="host">
     <h2 id="host">Start your own</h2>
-    <p class="plain">Open any track on soundcloud.com, press play, then <strong>Start Jam</strong>. Press <strong>Copy invite link</strong> and send it. Everyone you invite needs the extension too. When you’re done, <strong>End Jam</strong> closes it for everyone.</p>
+    <p class="plain">Open any track on soundcloud.com, press play, then <strong>Start Jam</strong>. Press <strong>Invite</strong> and send the link. Friends without the extension are shown where to get it. When you’re done, <strong>End Jam</strong> closes it for everyone.</p>
   </section>
 
   <section aria-labelledby="help">
@@ -125,23 +106,15 @@ footer p{margin:0 0 8px}
       <div><dt>No sound, or the page won’t scroll</dt><dd>SoundCloud’s sign-in box is open: it stops the music and locks scrolling until you close it with the × at the top right. Jam works without an account. Also check the tab isn’t muted.</dd></div>
       <div><dt>Can’t see the Jam pill</dt><dd>SoundCloud’s cookie banner covers the bottom of the page on your first visit. Answer it, and the pill is underneath.</dd></div>
       <div><dt>Trying it alone with two tabs</dt><dd>SoundCloud pauses your other tabs when one plays. Use a second browser profile or a second computer.</dd></div>
-      <div><dt>Updating to a new version</dt><dd>Your version is at the bottom of the Jam panel. Download the ZIP again, put the new files where the old folder was, then press the reload arrow on Jam in <strong>chrome://extensions</strong> and reload your SoundCloud tabs. If a tab says <strong>Jam was updated</strong>, reload that tab.</dd></div>
+      <div><dt>Updating to a new version</dt><dd>The browser updates SoundJams by itself. Your version is under <strong>•••</strong> in the Jam panel. If a tab says <strong>Jam was updated</strong>, reload that tab.</dd></div>
       <div><dt>No Jam pill at all</dt><dd>It only shows on soundcloud.com, on a computer, in Chrome or Edge. Reload the page after installing.</dd></div>
     </dl>
   </section>
 
   <footer>
     <p>Jam is an independent project, not made by or affiliated with SoundCloud.</p>
-    <p>Jam needs no account and has no tracking of its own. The server shares tracks, the queue, Hype and your chosen name with the room. Starting or joining while signed in also shares your public SoundCloud profile picture. Signed-out listeners appear as initials. Rooms disappear minutes after everyone leaves.</p>
+    <p>Jam needs no account and has no tracking of its own. The server shares tracks, the queue, chat and your chosen name with the room. Starting or joining while signed in also shares your public SoundCloud profile picture. Signed-out listeners appear as initials. Rooms disappear minutes after everyone leaves.</p>
   </footer>
 </main>
-<script>
-document.getElementById('copy').addEventListener('click',async e=>{
-  const b=e.currentTarget,text=document.getElementById('addr').textContent;
-  try{await navigator.clipboard.writeText(text);b.textContent='Copied';}
-  catch{getSelection().selectAllChildren(document.getElementById('addr'));b.textContent='Press Ctrl+C';}
-  setTimeout(()=>{b.textContent='Copy';},1800);
-});
-</script>
 </body>
 </html>

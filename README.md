@@ -1,24 +1,30 @@
 # SoundJams (unofficial)
 
-Listen to SoundCloud with friends, in sync, on the real soundcloud.com. One person hosts; everyone who opens the invite link hears the same moment of the same track. Friends can queue tracks and press Hype to make everyone's Jam pill burst.
+Listen to SoundCloud with friends, in sync, on the real soundcloud.com. One person hosts; everyone who opens the invite link hears the same moment of the same track. Friends can queue tracks and chat while they listen.
 
 **Unofficial.** An independent open-source project, not made by, affiliated with or endorsed by SoundCloud. It plays music through SoundCloud's own player in each person's browser: nothing is downloaded or re-streamed.
 
 ## Install (Chrome or Edge)
 
+Add [SoundJams from the Chrome Web Store](https://chromewebstore.google.com/detail/soundjams/kcbdobeeflkjamigkedmcimlkleebmij). It updates itself. In Edge, choose **Allow extensions from other stores** if asked.
+
+<details><summary>Install from the source instead</summary>
+
 1. On this page, press **Code → Download ZIP** and unzip it somewhere you'll keep it.
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
 3. Press **Load unpacked** and pick the `extension` folder inside the unzipped folder.
 
+</details>
+
 **Updating.** Open **Room options** during a Jam to check for `v0.4.15`. A ZIP install does not update itself. Download the ZIP again, replace the old folder's contents in place, then press reload ↻ on Jam in `chrome://extensions` and reload your SoundCloud tabs. For a Git install, run `git pull` and reload the same way. Tabs left open from before an update say "Jam was updated. Reload this page."
 
-A step-by-step page for friends who've never loaded an extension: [`docs/install/index.html`](docs/install/index.html).
+A step-by-step page for friends: [`docs/install/index.html`](docs/install/index.html).
 
 ## Use it
 
 1. Open any track on soundcloud.com and press play.
-2. Press **Start Jam** in the Jam pill (bottom right). The page address now ends in `#jam=…`: that's the invite link, or press **Copy invite link**.
-3. Friends with the extension open the link. On a first visit, finish SoundCloud’s consent choice before pressing **Join & listen**.
+2. Press **Start Jam** in the Jam pill (bottom right). The page address now ends in `#jam=…`: press **Invite** to copy the link for your friends.
+3. Friends open the link. Without SoundJams they are offered the store first. On a first visit, finish SoundCloud’s consent choice before pressing **Join & listen**.
 
 If SoundCloud interrupts playback, **Waiting for SoundCloud** means the room is still connected. SoundJams waits for playback to become ready, then shows **Getting back in sync…** while recovering. This message does not identify the interruption as an ad.
 
@@ -30,23 +36,25 @@ When a queued track is selected, SoundJams briefly silences intervening playback
 
 While in a Jam, click **+ Jam** beside SoundCloud’s track actions on a track page or in search results. **Added** confirms the track is in the shared queue.
 
-**Invite** copies a direct soundcloud.com track link with the Jam code. Friends with the extension open it on SoundCloud and press **Join & listen**. Install the extension first if needed.
+**Invite** copies a link to the Jam's invite page. Friends who have SoundJams from the store go straight to the song and press **Join & listen**. Everyone else gets a button to add it, and the Jam opens when they come back to the page. With a copy installed from source, press **Open Jam on SoundCloud** there.
+
+**One Jam at a time.** Joining a friend's Jam ends the Jam you were hosting, for everyone in it, and leaves any other Jam you were listening to in this browser. Only opening an invite in another tab changes nothing.
 
 Use the **SoundJams toolbar icon** to open the panel on SoundCloud or get to a SoundCloud tab. In **Room options**, the host can lock the Jam to new listeners. In **People**, open the actions beside a listener to make them host or remove them. Removing a listener replaces the invite link for everyone still in the room.
 
 Drag the collapsed Jam pill to either side of the page and release to dock it in that bottom corner. The expanded panel follows the pill. You can also choose **Move to other side** in **Room options**.
 
-Tap **Hype** for a quick reaction, or hold it for about a second and release to send **Big Hype** to everyone in the Jam. You can also hold Space while the button has focus. When a queued song plays, Now Playing shows who added it.
+When a queued song plays, Now Playing shows who added it.
 
 The queue shows who added each track. The host can open **Room options** to pause guest additions or clear upcoming tracks. Open **People** to transfer hosting to a joined listener running v0.4.0 or later. Transferring keeps the same invite link and shared queue.
 
 Open **People** to see who’s listening or edit your name. Choose **+ Add** beside **Up next** to paste a SoundCloud track link into the queue. Hover over a clipped queue title to read it in full. Press the song or artist name in the panel to open its page. In narrower windows the folded Jam is a small round button.
 
-The **Chat** tab is for talking while you listen. A red dot marks new messages, and a folded panel shows them above the pill. The host can clear the chat from **Room options**. With reduced motion enabled, the pill shows **Hype!** in place of a burst.
+The **Chat** tab is for talking while you listen. A red dot marks new messages, and a folded panel shows them above the pill. The host can clear the chat from **Room options**. Press **Add timestamp** to put the song's current time in your message, or type a time such as 1:18 yourself. The host can press a time in the chat to take everyone there while that song is on.
 
 **Profile pictures.** Starting or joining while signed in automatically shows your SoundCloud photo to the room, even when your Jam name is different. Signed-out listeners use initials. A signed-in listener with a missing or unavailable image gets a profile icon. Opening an invitation alone does not share your photo.
 
-While **Reconnecting…** is visible, room controls are disabled. **Leave locally** exits this tab’s Jam without ending it for everyone. **Leave Jam** is always visible at the bottom of the open panel for guests. Hosts see **End Jam** there; reconnect if necessary, confirm and wait for the server to acknowledge it.
+While **Reconnecting…** is visible, room controls are disabled. **Leave locally** exits this tab’s Jam without ending it for everyone. Guests leave with **Leave** on the Jam pill. Hosts see **End Jam** there; in smaller windows, open the panel first to see it. As the host, reconnect if necessary, confirm and wait for the server to acknowledge it.
 
 Testing alone? Open the invite in a different browser profile: SoundCloud pauses your other tabs when one starts playing.
 

@@ -64,7 +64,7 @@
   function releaseTransition(remember=false){
     clearTimeout(transitionTimer);
     if(remember&&transition?.path)settledTrack={path:transition.path,source:mediaSource(audio),until:Date.now()+6000};
-    else settledTrack=null;
+    else if(!remember)settledTrack=null; // the same song opened twice keeps its guard
     transition=null;
     for(const [el,muted] of mutedElements){
       if(remember&&el!==audio&&!el.paused)el.pause();
@@ -83,10 +83,11 @@
     return true;
   }
   function setEndPlan(plan){
-    if(!plan){endPlan=null;releaseTransition();return true;}
+    if(!plan){endPlan=null;releaseTransition();dropTap();return true;}
     const current=transitionPath(plan.current);
     endPlan={current,token:plan.token,next:transitionPath(plan.next),duration:plan.duration,enabled:plan.enabled===true,
       edge:endPlan?.current===current&&endPlan.token===plan.token&&endPlan.edge};
+    startLevel();
     return true;
   }
   function atPlannedEnd(el){
@@ -140,7 +141,7 @@
   let ctx=null,an=null,buf=null,tapEl=null,tapStream=null,tapTrack=null,tap=null,levelTimer=0,lvl=0,sent=0;
   const sendLevel=v=>{if(v||sent)dispatchEvent(new CustomEvent('jam:level',{detail:v}));sent=v;}; // zeros only once
   function startLevel(){
-    if(levelTimer||!audio||audio.paused||document.hidden)return;
+    if(!endPlan||levelTimer||!audio||audio.paused||document.hidden)return; // only in a Jam
     if(tapEl!==audio){tapStream?.getTracks().forEach(t=>t.stop());tapStream=tapTrack=null;tapEl=audio;}
     try{
       if(!ctx){ctx=new AudioContext();an=ctx.createAnalyser();an.fftSize=1024;buf=new Float32Array(an.fftSize);}
@@ -153,6 +154,10 @@
     clearInterval(levelTimer);levelTimer=0;lvl=0;sendLevel(0);
     if(ctx?.state==='running')ctx.suspend().catch(()=>{});
   }
+  function dropTap(){
+    stopLevel();tapStream?.getTracks().forEach(t=>t.stop());tapTrack?.stop();tap?.disconnect();
+    tapEl=tapStream=tapTrack=tap=null;
+  }
   // DRM-protected tracks (EME) can't be captured, the copy is silent: use the track's waveform (SoundCloud's loudness
   // bars, 0..1 every ~0.1 s) at the playing position instead.
   // shortcut: waveform_url is read from the track page's HTML (one fetch per DRM track); if SoundCloud stops embedding
@@ -162,7 +167,7 @@
     const path=trackPath();
     if(path&&wave.path!==path){
       const w=wave={path,samples:null};
-      fetch(path).then(r=>r.text()).then(h=>fetch(h.match(/"waveform_url":"([^"]+?)\.(?:json|png)"/)[1]+'.json'))
+      fetch(path).then(r=>r.text()).then(h=>fetch(h.match(/"waveform_url":"(https:\/\/[\w-]+\.sndcdn\.com\/[^"]+?)\.(?:json|png)"/)[1]+'.json'))
         .then(r=>r.json()).then(j=>{w.samples=j.samples.map(v=>v/j.height);}).catch(()=>{});
     }
     const s=wave.samples;if(!s||!audio.duration)return 0;
@@ -400,7 +405,7 @@
   const api={getState,getAvatar,play,pause,seek,loadTrack,cancelLoad,setEndPlan,holdTrack};
   addEventListener('jam:cmd',async e=>{
     let m;try{m=JSON.parse(e.detail);}catch{return;}
-    const fn=api[m?.fn];if(!fn)return;
+    const fn=Object.hasOwn(api,m?.fn)&&api[m.fn];if(!fn)return;
     let result;try{result=await fn(...(Array.isArray(m.args)?m.args:[]));}catch{result=false;}
     dispatchEvent(new CustomEvent('jam:reply',{detail:JSON.stringify({id:m.id,result})}));
   });

@@ -55,7 +55,9 @@ test('branded invite previews link to the active Jam and handle ended rooms',asy
   const page=await response.text();
   assert.ok(page.includes('property="og:title" content="Join a SoundJams session"'));
   assert.ok(page.includes('href="'+TRACK.url+'#jam='+welcome.room+'"'));
-  assert.match(page,/On a phone\?/);
+  assert.match(page,/works on a computer/);
+  assert.ok(page.includes('https://chromewebstore.google.com/detail/soundjams/kcbdobeeflkjamigkedmcimlkleebmij'),'people without the extension get the store');
+  assert.ok(page.includes("/^#k=([\\w-]{22})$/"),'the chat key pattern survives the template');
   const image=await fetch(origin+'/invite-icon.png');
   assert.equal(image.headers.get('content-type'),'image/png');
   assert.ok((await image.arrayBuffer()).byteLength>0);
@@ -319,9 +321,37 @@ test('a full queue of long titles fits in one restore message',async t=>{
   const {h,welcome,state}=await hostRoom({roomAccess:true});const back=client();
   t.after(()=>{h.s.terminate();back.s.terminate();});
   rooms.clear();await back.open();
-  const long=i=>({url:'https://soundcloud.com/artist/track-'+i,title:'題'.repeat(200),artist:'名'.repeat(200),addedBy:'Ana'});
+  const long=i=>({id:'00000000-0000-4000-8000-0000000000'+(10+i),url:'https://soundcloud.com/artist/'+'x'.repeat(250)+i,title:'題'.repeat(200),artist:'名'.repeat(200),addedBy:'名'.repeat(20)});
   back.send({type:'enter',room:welcome.room,roomAccess:true,restore:welcome.restore,track:state.track,queue:Array.from({length:40},(_,i)=>long(i))});
   assert.equal((await back.next('state')).queue.length,40);
+});
+
+test('after someone is removed, everyone who stays still knows which listener they are',async t=>{
+  const {h,welcome}=await hostRoom({roomAccess:true}),all=[h];t.after(()=>all.forEach(c=>c.s.terminate()));
+  const join=async name=>{const c=client();all.push(c);await c.open();c.send({type:'enter',room:welcome.room,name,roomAccess:true});return{c,me:(await c.next('welcome')).me};};
+  const stays=await join('Ana'),goes=await join('Bo');
+  h.send({type:'removeListener',id:goes.me});await goes.c.next('removed');
+  assert.equal((await stays.c.next('welcome')).me,stays.me);
+  assert.equal((await h.next('welcome')).me,welcome.me);
+});
+
+test('a Jam takes 50 newcomers, and at most 60 with listeners coming back',async t=>{
+  const {h,welcome}=await hostRoom({roomAccess:true}),peers=rooms.get(welcome.room).peers;
+  const enter=async extra=>{const c=client();t.after(()=>c.s.terminate());await c.open();c.send({type:'enter',room:welcome.room,roomAccess:true,...extra});return c;};
+  t.after(()=>h.s.terminate());
+  const first=await enter(),{resume}=await first.next('welcome');
+  first.s.close();
+  for(let i=0;i<100&&peers.size>1;i++)await new Promise(r=>setTimeout(r,10));
+  const stand={send(){},preview:true,close(){}};for(let i=peers.size;i<50;i++)peers.add({...stand});
+  assert.match((await (await enter()).next('error')).message,/full/);
+  assert.equal((await (await enter({resume})).next('welcome')).host,false);
+  assert.equal(peers.size,51);
+  while(peers.size<60)peers.add({...stand});
+  assert.equal((await (await enter({resume})).next('welcome')).host,false,'a reload replaces its own connection');
+  assert.equal(peers.size,60);
+  rooms.get(welcome.room).guests.set('other-seat','someone');
+  assert.match((await (await enter({resume:'other-seat'})).next('error')).message,/full/);
+  assert.equal(peers.size,60);
 });
 
 test('phone links are looked up one at a time per listener',async t=>{
@@ -362,9 +392,13 @@ test('joining an unknown room gives a clear error',async()=>{
 test('a message over the size limit closes that connection only; the server keeps running',async()=>{
   const bad=client();await bad.open();
   bad.s.on('error',()=>{});
-  const closed=bad.closed();bad.s.send('x'.repeat(70000));
+  const closed=bad.closed();bad.s.send('x'.repeat(300000));
   assert.equal(await closed,1009,'closed as too big');
-  const {h}=await hostRoom();h.s.close();
+  const early=client();await early.open();const refused=early.closed();early.send({type:'ping',sent:'x'.repeat(70000)});
+  assert.equal(await refused,1009,'before a room, only a restore may be over 64 KB');
+  const {h}=await hostRoom(),inRoom=h.closed();h.s.send('x'.repeat(70000));
+  assert.equal(await inRoom,1009,'inside a room the limit stays 64 KB');
+  (await hostRoom()).h.s.close();
 });
 
 test('a phone share link (on.soundcloud.com) is queued as the track it opens',async()=>{
@@ -546,11 +580,12 @@ test('one visitor address: at most 3 open Jams, and 10 connections',async()=>{
   assert.match((await h4.next('error')).message,/3 Jams open/);
   const other=await hostRoom({},'other-'+Math.random()); // someone else is not blocked
   // Ending one frees a slot.
-  hosts[0].send({type:'end'});await hosts[0].next('ended');
+  const ended=hosts[0].closed();hosts[0].send({type:'end'});await hosts[0].next('ended');
+  assert.equal(await ended,1000,'an ended Jam lets go of its connections');
   h4.send({type:'enter',track:TRACK,playing:true,position:0});
   assert.ok((await h4.next('welcome')).room);
-  // 4 open so far from this address (3 hosts incl. the ended one's socket, plus h4); fill to 10, the 11th is closed.
-  const extra=[];for(let i=0;i<6;i++){const c=client(undefined,addr);await c.open();extra.push(c);}
+  // 3 open so far from this address (2 hosts plus h4); fill to 10, the 11th is closed.
+  const extra=[];for(let i=0;i<7;i++){const c=client(undefined,addr);await c.open();extra.push(c);}
   const c11=client(undefined,addr);const code=await c11.closed();
   assert.equal(code,1008);
   // Closing one lets a new connection in.
@@ -569,7 +604,8 @@ test('chat: only ciphertext, only since you joined, hidden from previews, cleare
   await early.next('state');await h.next('state');
   early.send({type:'chat',text:'readable words are refused'});
   early.send({type:'chat',text:sealed('a'),host:true,name:'Alex'});
-  const [line]=(await h.next('state')).chat;
+  const {chat:[line],track}=await h.next('state');
+  assert.equal(line.song,track.id.slice(0,8),'each message knows its song');
   assert.equal(line.text,sealed('a'));assert.equal(line.name,'Ana','the server names the sender');assert.equal(line.host,undefined);
   late=client();await late.open();late.send({type:'enter',room:welcome.room,name:'Cy',preview:true,roomAccess:true});
   assert.equal((await late.next('state')).chat,undefined,'a preview sees no chat');
@@ -593,4 +629,41 @@ test('chat flood limit holds across tabs from one address',async t=>{
   for(const g of tabs)g.send({type:'chat',text:sealed('s')});
   const errors=await Promise.all(tabs.map(g=>g.next('error').then(e=>e.message,()=>null)));
   assert.equal(errors.filter(e=>/Slow down/.test(e)).length,1,'the sixth is refused');
+});
+
+test('a flood of names or host controls is thinned out and ends on the latest',async t=>{
+  const {h,welcome}=await hostRoom(),g=client();
+  await g.open();g.send({type:'enter',room:welcome.room});await g.next('state');await h.next('state');
+  t.after(()=>{h.s.terminate();g.s.terminate();});
+  const states=c=>c.inbox.filter(m=>m.type==='state');
+  const settle=()=>new Promise(r=>setTimeout(r,1300));
+  g.send({type:'name',name:'Bea'});
+  assert.equal((await h.next('state')).people[1].name,'Bea','one change shows at once');
+  await settle();
+  h.inbox.length=0;
+  for(let i=1;i<=30;i++)g.send({type:'name',name:'n'+i});
+  await settle();
+  assert.ok(states(h).length<=2,'30 names sent '+states(h).length+' updates');
+  assert.equal(states(h).at(-1).people[1].name,'n30');
+  g.inbox.length=0;
+  for(let i=1;i<=30;i++)h.send({type:'seek',value:i});
+  await settle();
+  assert.ok(states(g).length<=12,'30 seeks sent '+states(g).length+' updates');
+  assert.ok(states(g).at(-1).position>=30);
+});
+
+test('several Jams run side by side without mixing',async t=>{
+  const jams=await Promise.all(['a','b','c'].map(async song=>{
+    const host=await hostRoom({track:{...TRACK,url:'https://soundcloud.com/artist/'+song}}),g=client();
+    await g.open();g.send({type:'enter',room:host.welcome.room});
+    t.after(()=>{host.h.s.terminate();g.s.terminate();});
+    return{song,...host,g,first:await g.next('state')};
+  }));
+  assert.equal(new Set(jams.map(j=>j.welcome.room)).size,3);
+  for(const j of jams){assert.ok(j.first.track.url.endsWith('/'+j.song));assert.equal(j.first.listeners,2);}
+  for(const j of jams)j.g.inbox.length=0;
+  jams[0].h.send({type:'play',value:false});
+  assert.equal((await jams[0].g.next('state')).playing,false);
+  await new Promise(r=>setTimeout(r,100));
+  for(const j of jams.slice(1))assert.equal(j.g.inbox.length,0,'another Jam heard it');
 });

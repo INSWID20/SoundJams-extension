@@ -16,3 +16,13 @@ async function openJam(tab){
 }
 
 chrome.action.onClicked.addListener(tab=>{openJam(tab).catch(error=>console.warn('SoundJams toolbar:',error));});
+
+// One Jam at a time: a tab that joined a friend's Jam tells the person's other SoundCloud tabs. It goes through here, not
+// through the page, so SoundCloud's own scripts can't end a Jam by sending it.
+chrome.runtime.onMessage.addListener((m,sender)=>{
+  if(m?.type!=='joined'||typeof m.room!=='string')return;
+  chrome.tabs.query({}).then(tabs=>{for(const tab of tabs)if(tab.id!==sender.tab?.id)chrome.tabs.sendMessage(tab.id,m).catch(()=>{});});
+});
+
+// The invite page asks whether SoundJams is installed, to open the song straight away instead of offering the store.
+chrome.runtime.onMessageExternal.addListener((m,sender,reply)=>{if(m?.type==='installed')reply(true);});

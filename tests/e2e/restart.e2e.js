@@ -35,7 +35,7 @@ async function until(fn,ms,what){for(const end=Date.now()+ms;Date.now()<end;awai
     console.log('before restart:',await panel());
     const link=page.url();
     srv.kill();await wait(500);srv=await startServer();
-    const sockets=()=>page.locator('#jam-extension-root #roomFooter #leave').isEnabled();
+    const sockets=()=>page.locator('#jam-extension-root #leave').isEnabled();
     await until(async()=>!(await sockets()),5000,'connection lost').catch(()=>{}); // it may already be back
     await until(async()=>await sockets()&&(await panel()).includes('hosting'),15000,'the Jam to come back');
     const invite=await fetch('http://localhost:3000/join/'+/#jam=([\w-]+)/.exec(page.url())[1]).then(r=>r.text());

@@ -20,10 +20,13 @@ const JamSync={
   },
   // What a guest's player must do to match the room: {load:url} or {seek?, play?}.
   guestPlan(room,player,now,offset){
-    if(player?.waiting)return{}; // let SoundCloud finish its interruption before correcting
+    // Let SoundCloud finish its interruption before correcting, but a paused room still stops the sound.
+    if(player?.waiting)return room.playing?{}:{play:false};
     if(!player||player.url!==room.track.url)return{load:room.track.url};
     const plan={},p=JamSync.expected(room,now,offset);
-    if(Math.abs(player.position-p)>JamSync.DRIFT)plan.seek=p;
+    // A stream of another length is not the room's song (an ad, a preview): seeking in it would skip it.
+    const otherStream=room.track.duration>0&&player.duration>0&&Math.abs(player.duration-room.track.duration)>3;
+    if(!otherStream&&Math.abs(player.position-p)>JamSync.DRIFT)plan.seek=p;
     if(room.playing!==player.playing)plan.play=room.playing;
     return plan;
   },

@@ -12,7 +12,9 @@ async function panel(browser,host,errors,inviteOnly=false,hash=''){
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
   await page.goto('https://soundcloud.com/a/one#jam=original'+(hash||''));
   await page.evaluate(host=>{
-    window.chrome.runtime={id:'fixture',getManifest:()=>({version:'test'})};
+    // Stands in for background.js: passes a message to this person's other tabs.
+    const tabs=new BroadcastChannel('test-tabs'),heard=[];tabs.onmessage=e=>heard.forEach(fn=>fn(e.data,{},()=>{}));
+    window.chrome.runtime={id:'fixture',getManifest:()=>({version:'test'}),onMessage:{addListener:fn=>heard.push(fn)},sendMessage:async m=>tabs.postMessage(m)};
     window.sent=[];window.commands=[];
     window.track=id=>({id,url:'https://soundcloud.com/a/'+id,title:id,artist:'a',duration:200});
     window.local={...track('one'),position:45,playing:true};
@@ -22,12 +24,12 @@ async function panel(browser,host,errors,inviteOnly=false,hash=''){
       people:[{name:'Alex',host:true},{name:'Bea',host:false}],...changes});
     window.WebSocket=class{
       constructor(){window.socket=this;(window.sockets||=[]).push(this);this.readyState=1;queueMicrotask(()=>this.onopen());}
-      close(){this.readyState=3;this.onclose();}
+      close(){this.readyState=3;this.onclose?.();}
       send(data){
         const m=JSON.parse(data);sent.push(m);
         if(m.type==='enter'){
           if(window.gone&&!m.restore)return receive({type:'error',code:'gone',message:'This Jam has ended.'});
-          const restore=()=>{receive({type:'welcome',room:m.room,host,restore:host?'secret':undefined});state('one');};
+          const restore=()=>{receive({type:'welcome',room:m.room,host,key:host?'host-key':undefined,restore:host?'secret':undefined});state('one');};
           if(window.holdReconnect&&window.sockets.length>1)window.releaseReconnect=restore;
           else restore();
         }
@@ -94,8 +96,44 @@ async function chatChecks(browser,errors){
   const sent=await p.evaluate(()=>window.sent.find(m=>m.type==='chat').text);
   assert.ok(!sent.includes('yo')||sent.length>30,'sent sealed');
   assert.equal(await p.evaluate(d=>read(d),sent),'yo');
+  await p.evaluate(text=>state('one',{chat:[{n:2,name:'Bea',text}]}),sent);await texts(p,'yo');
   await p.locator('#chatText').fill('too soon');await p.locator('#chatText').press('Enter');
   assert.equal(await p.locator('#chatText').inputValue(),'too soon','a second message within a second is kept, not lost');
+  // Offline: it can't be sent, and it stays. Refused, or lost with the connection: it comes back.
+  await p.evaluate(()=>{socket.readyState=3;state('one',{chat:[]});});
+  assert.ok(await p.locator('#chatSend').isDisabled());await p.locator('#chatText').press('Enter');
+  assert.equal(await p.locator('#chatText').inputValue(),'too soon');
+  await p.evaluate(()=>{socket.readyState=1;state('one',{chat:[]});});
+  await p.waitForTimeout(1100);
+  const sendAgain=async()=>{const n=await p.evaluate(()=>sent.filter(m=>m.type==='chat').length);await p.locator('#chatText').press('Enter');
+    await p.waitForFunction(n=>sent.filter(m=>m.type==='chat').length>n,n);assert.equal(await p.locator('#chatText').inputValue(),'');};
+  await sendAgain();
+  await p.evaluate(()=>receive({type:'error',code:'slow',message:'Slow down'}));
+  assert.equal(await p.locator('#chatText').inputValue(),'too soon','a refused message comes back');
+  // Typing the next one meanwhile: neither is lost. The next is sent first, then the failed one is back.
+  const lost=async(fail,want)=>{
+    await p.waitForTimeout(1100);await sendAgain();
+    await p.locator('#chatText').fill('typing this');await p.locator('#chatText').press('Enter');
+    assert.equal(await p.locator('#chatText').inputValue(),'typing this','one message at a time');
+    await p.evaluate(fail);await p.waitForFunction(()=>socket.readyState===1);await p.waitForTimeout(300);
+    await p.evaluate(()=>state('one',{chat:[]}));
+    assert.equal(await p.locator('#chatText').inputValue(),'typing this');
+    await p.waitForTimeout(1100);await sendAgain();
+    await p.evaluate(()=>state('one',{chat:[{n:8,name:'Bea',text:sent.findLast(m=>m.type==='chat').text}]}));
+    await texts(p,'typing this');assert.equal(await p.locator('#chatText').inputValue(),'too soon');
+    await p.evaluate(()=>state('one',{chat:[]}));
+  };
+  await lost(()=>receive({type:'error',code:'slow',message:'Slow down'}));
+  await lost(()=>new Promise(r=>{const old=socket;socket.close();const t=setInterval(()=>{if(socket!==old){clearInterval(t);r();}},50);}));
+  await p.waitForTimeout(1100);await sendAgain();
+  await p.evaluate(()=>socket.close());
+  await p.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('chatText').value==='too soon');
+  await p.evaluate(()=>state('one',{chat:[]}));
+  await p.waitForTimeout(1100);await sendAgain();
+  await p.evaluate(()=>state('one',{chat:[{n:9,name:'Bea',text:sent.findLast(m=>m.type==='chat').text}]}));
+  await texts(p,'too soon');await p.evaluate(()=>socket.close());await p.waitForFunction(()=>socket.readyState===1);await p.waitForTimeout(200);
+  assert.equal(await p.locator('#chatText').inputValue(),'','a delivered message does not');
+  await p.evaluate(()=>state('one',{chat:[]}));
   for(const [width,height] of [[1366,650],[1280,600]]){
     await p.setViewportSize({width,height});
     assert.ok(await p.evaluate(()=>{
@@ -124,6 +162,49 @@ async function chatChecks(browser,errors){
   assert.equal(await h.evaluate(()=>window.sent.find(m=>m.type==='deleteChat').n),7);
   assert.equal(await h.evaluate(()=>window.pwned),undefined);
   await h.close();console.log('PASS encrypted chat: keys, newcomers without one, hostile text, folded notice');
+}
+
+async function chatTimeChecks(browser,errors){
+  const KEY='AAAAAAAAAAAAAAAAAAAAAA';
+  for(const host of [false,true]){
+    const p=await panel(browser,host,errors,false,'&k='+KEY);
+    await p.evaluate(async KEY=>{
+      const key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(KEY+'=='),c=>c.charCodeAt(0)),'AES-GCM',false,['encrypt']);
+      window.line=async(n,text,song)=>{const iv=crypto.getRandomValues(new Uint8Array(12)),c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(text)));
+        return{n,name:'Bea',song,text:btoa(String.fromCharCode(...iv,...c)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};};
+      window.lines=[await line(1,'1:18 the drop, not 9:99 or 1:2:3:4 or 59:59','one'),await line(2,'0:30 was better','before')];
+      state('one',{chat:lines});
+    },KEY);
+    await p.locator('#tabChat').click();
+    const times=p.locator('#messages .at');
+    await times.first().waitFor();
+    assert.deepEqual(await times.allTextContents(),['1:18'],'only a time inside the current song counts');
+    assert.equal(await p.locator('#messages button.at').count(),host?1:0,'only the host can press it');
+    if(host){
+      await p.evaluate(()=>{sent.length=0;commands.length=0;});
+      await times.first().click();
+      await p.waitForFunction(()=>sent.some(m=>m.type==='seek'));
+      assert.ok(await p.evaluate(()=>commands.some(([fn,at])=>fn==='seek'&&at===78)&&Math.abs(sent.find(m=>m.type==='seek').value-78)<1),'player and room both jump');
+      await p.evaluate(()=>{local.waiting=true;commands.length=0;state('one',{chat:lines});});
+      await times.first().click();
+      await p.waitForFunction(()=>/Can’t jump/.test(document.querySelector('#jam-extension-root').shadowRoot.getElementById('toast').textContent));
+      assert.equal(await p.evaluate(()=>commands.some(([fn])=>fn==='seek')),false,'no jump inside an ad');
+      await p.evaluate(()=>{local.waiting=false;local.url=track('three').url;state('three',{chat:lines});});
+      await times.first().waitFor({state:'detached'});
+    }else{
+      for(const width of [1920,1280]){
+        await p.setViewportSize({width,height:650});
+        const [field,add,body,form]=await Promise.all(['#chatText','#chatTime','.body','#chatForm'].map(q=>p.locator(q).boundingBox()));
+        assert.ok(add.y>=field.y+field.height&&add.y+add.height<=body.y+body.height&&field.width===form.width,'Add timestamp sits under the field at '+width);
+      }
+      await p.locator('#chatText').fill('love');
+      await p.locator('#chatTime').click();
+      assert.match(await p.locator('#chatText').inputValue(),/^love 0:4\d $/,'the song’s time goes into the message');
+      assert.ok(await p.locator('#chatText').evaluate(f=>f.matches(':focus')));
+    }
+    await p.close();
+  }
+  console.log('PASS times in chat: added from the song, pressed by the host only, ignored in ads and after the song');
 }
 
 async function welcomeChecks(browser,errors){
@@ -194,7 +275,7 @@ async function directChecks(browser,errors){
   await p.locator('#title').click();
   assert.deepEqual(await p.evaluate(()=>[window.nativeClicked,window.opened]),[true,['https://soundcloud.com/a/one']]);
   await p.locator('#copy').click();
-  assert.match(await p.evaluate(()=>window.copiedInvite),/^https:\/\/soundcloud\.com\/a\/one#jam=original&k=[\w-]{22}$/);
+  assert.match(await p.evaluate(()=>window.copiedInvite),/^https:\/\/soundcloud-jam-server\.onrender\.com\/join\/original#k=[\w-]{22}$/);
   await p.evaluate(()=>state('one',{queue:[{...track('credit'),addedBy:'Bea & Alex'},track('legacy')]}));
   assert.equal(await p.locator('#queue li').first().locator('small').last().textContent(),'Added by Bea & Alex');
   assert.equal(await p.locator('#queue li').last().locator('small').count(),1);
@@ -213,18 +294,94 @@ async function directChecks(browser,errors){
 }
 
 async function visibleLeaveChecks(browser,errors){
-  const p=await panel(browser,false,errors);
-  assert.ok(await p.locator('#roomSettings').isHidden());
-  await p.getByRole('button',{name:'Leave Jam',exact:true}).click();
+  const p=await panel(browser,false,errors),h=await panel(browser,true,errors);
+  // Leave sits in the pill whether the panel is open or folded, and still fits beside Resync and in the host's question.
+  const fits=page=>page.evaluate(()=>{
+    const s=document.querySelector('#jam-extension-root').shadowRoot,box=id=>s.getElementById(id).getBoundingClientRect(),pill=box('pill'),b=box('leave'),open=box('open');
+    return b.width>0&&b.right<=pill.right-4&&b.left>=open.right&&s.querySelector('#open b').getBoundingClientRect().right<=open.right;
+  });
+  await p.evaluate(()=>{local.playing=false;dispatchEvent(new CustomEvent('jam:change',{detail:JSON.stringify({reason:'pause',state:local})}));});
+  await h.waitForTimeout(600); // clicks right after the buttons swap are ignored
+  await h.locator('#leave').click();
+  assert.equal(await h.locator('#leave').textContent(),'End for everyone?');
+  for(const [page,width] of [[p,1920],[p,1280],[h,1920],[h,1280]]){
+    await page.setViewportSize({width,height:800});await page.waitForTimeout(50);
+    assert.ok(await fits(page),'Leave does not fit at '+width);
+  }
+  await p.locator('#resync').click();
+  await h.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.querySelector('#leave').textContent==='End Jam',null,{timeout:4000});
+  await h.locator('#leave').dblclick();
+  assert.equal(await h.evaluate(()=>sent.some(m=>m.type==='end')),false,'a double-click does not end the Jam');
+  // Older versions can still send a Hype: nothing happens here.
+  await h.evaluate(()=>receive({type:'hype',big:true}));
+  await h.evaluate(()=>state('one',{track:{...track('one'),addedBy:'Bea'}}));
+  assert.equal(await h.locator('#trackCredit').textContent(),'Added by Bea');
+  await h.evaluate(()=>state('one'));
+  assert.ok(await h.locator('#trackCredit').isHidden());
+  await h.close();
+  await p.setViewportSize({width:1920,height:800});
+  // The edge spikes with the music only while folded; opening the panel settles it back to the plain capsule.
+  await p.emulateMedia({reducedMotion:'no-preference'});
+  await p.evaluate(()=>{setInterval(()=>dispatchEvent(new CustomEvent('jam:level',{detail:String(Math.random()>.5?1:.3)})),33);});
+  const reach=()=>p.evaluate(async()=>{
+    const s=document.querySelector('#jam-extension-root').shadowRoot;let most=0;
+    for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,30));const e=s.getElementById('edge').getBBox();most=Math.max(most,e.height-s.getElementById('pill').offsetHeight);}
+    return most;
+  });
+  await p.waitForTimeout(600);
+  assert.ok(await reach()<1,'spikes while the panel is open');
+  await p.locator('#min').click();
+  assert.ok(await p.locator('#panel').isHidden());
+  assert.ok(await reach()>4,'no spikes on the folded pill');
+  await p.locator('#open').click();await p.waitForTimeout(700);
+  assert.ok(await reach()<1,'opening the panel does not settle the edge');
+  await p.locator('#min').click();
+  await p.getByRole('button',{name:'Leave',exact:true}).click();
   await p.locator('#start').waitFor();
   assert.equal(await p.evaluate(()=>sent.some(m=>m.type==='end')),false,'guest leave never ends the room');
-  assert.equal(await p.locator('#roomFooter').isVisible(),false);
-  await p.close();console.log('PASS guest leaves directly from the persistent panel footer without opening options');
+  assert.ok(await p.locator('#leave').isHidden());
+  await p.close();
+  const d=await panel(browser,false,errors,true);
+  await d.locator('#join').dblclick();
+  assert.ok(await d.locator('#leave').isVisible(),'double-clicking Join does not leave again');
+  await d.waitForTimeout(600);
+  await d.evaluate(()=>{sent.length=0;});
+  await d.locator('#leave').dblclick();
+  await d.waitForTimeout(100);
+  assert.ok(await d.locator('#start').isVisible(),'double-clicking Leave does not start a new Jam');
+  assert.equal(await d.evaluate(()=>sent.some(m=>m.type==='enter')),false);
+  await d.close();console.log('PASS Leave in the pill: folded, beside Resync, host question, double-clicks; edge spikes only while folded');
+}
+
+async function oneJamChecks(browser,errors){
+  const ctx=await browser.newContext(); // tabs of one person share a profile
+  const mine=await panel(ctx,true,errors),other=await panel(ctx,false,errors,false,'-other');
+  await mine.locator('#start').waitFor();
+  await mine.waitForFunction(()=>sent.some(m=>m.type==='end'));
+  assert.ok(await mine.evaluate(()=>sent.some(m=>m.type==='end')),'joining a friend ends your own Jam in another tab');
+  assert.match(await mine.locator('#toast').textContent(),/Your Jam ended/);
+  assert.ok(await other.locator('#leave').isVisible(),'the joined Jam stays');
+  const third=await panel(ctx,false,errors,true,'-third');
+  await third.waitForTimeout(200);
+  assert.ok(await other.locator('#leave').isVisible(),'only looking at an invite ends nothing');
+  // The invite opened in the tab that was hosting: its old Jam is ended through the key left behind.
+  await third.evaluate(()=>sessionStorage.setItem('jam-key-my-old-jam','k'));
+  await third.locator('#join').click();
+  await other.locator('#start').waitFor();
+  assert.equal(await other.evaluate(()=>sent.some(m=>m.type==='end')),false,'a guest only leaves');
+  await third.waitForFunction(()=>sent.some(m=>m.type==='enter'&&m.room==='my-old-jam'&&m.key==='k'));
+  assert.equal(await third.evaluate(()=>sessionStorage.getItem('jam-key-my-old-jam')),null);
+  await ctx.close();
+  // Trying your own invite in another tab must not end the Jam.
+  const own=await browser.newContext(),host=await panel(own,true,errors);await panel(own,false,errors);
+  await host.waitForTimeout(200);
+  assert.ok(await host.locator('#leave').isVisible());assert.equal(await host.evaluate(()=>sent.some(m=>m.type==='end')),false);
+  await own.close();console.log('PASS one Jam at a time: joining a friend ends your own, in this tab or another');
 }
 
 async function roomControlChecks(browser,errors){
   const p=await panel(browser,false,errors);
-  assert.ok(await p.getByRole('button',{name:'Leave Jam',exact:true}).isVisible());
+  assert.ok(await p.getByRole('button',{name:'Leave',exact:true}).isVisible());
   assert.ok(await p.locator('#roomSettings').isHidden());
   await p.evaluate(()=>state('one',{guestQueueOpen:false}));
   assert.ok(await p.locator('#url').isDisabled());
@@ -310,36 +467,6 @@ async function dockingChecks(browser,errors){
   console.log('PASS drag snaps to both corners and the panel follows its dock');
 }
 
-async function chargedHypeChecks(browser,errors){
-  const p=await panel(browser,true,errors);
-  await p.emulateMedia({reducedMotion:'reduce'});
-  const button=p.locator('#hype');
-  await button.click();
-  const rect=await button.boundingBox();
-  await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
-  await p.mouse.down();
-  await p.waitForTimeout(1050);
-  await p.mouse.up();
-  await button.focus();
-  await p.keyboard.down('Space');
-  await p.waitForTimeout(1050);
-  await p.keyboard.up('Space');
-  await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
-  await p.mouse.down();
-  await p.mouse.move(20,20);
-  await p.mouse.up();
-  assert.deepEqual(await p.evaluate(()=>sent.filter(m=>m.type==='hype')),
-    [{type:'hype'},{type:'hype',big:true},{type:'hype',big:true}]);
-  await p.evaluate(()=>receive({type:'hype',big:true}));
-  assert.equal(await p.locator('#info').textContent(),'Big Hype!');
-  await p.evaluate(()=>state('one',{track:{...track('one'),addedBy:'Bea'}}));
-  assert.equal(await p.locator('#trackCredit').textContent(),'Added by Bea');
-  await p.evaluate(()=>state('one'));
-  assert.ok(await p.locator('#trackCredit').isHidden());
-  await p.close();
-  console.log('PASS tap, charged pointer and keyboard Hype, cancellation and Now Playing credits');
-}
-
 async function arrivalChecks(browser,errors){
   const p=await panel(browser,false,errors,true);
   assert.ok(await p.evaluate(()=>sent.find(m=>m.type==='enter').preview));
@@ -419,17 +546,20 @@ async function panelChecks(browser,errors){
       id+' outside 320x480: '+JSON.stringify(box));
   }
   assert.ok(await host.locator('#faces').isVisible(),'listener avatars visible');
-  // A strong onset should lift the top crest well past the old 9px edge.
+  // A strong onset should lift the folded pill's top crest well past the old 9px edge.
+  await host.setViewportSize({width:1920,height:800});
+  await host.locator('#min').click();
   await host.emulateMedia({reducedMotion:'no-preference'});
   await host.evaluate(()=>dispatchEvent(new CustomEvent('jam:level',{detail:1})));
   await host.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('edge').getBBox().y < -12);
   const bounds=await host.locator('#edge').boundingBox();
   const box=await host.locator('#pill').boundingBox();
-  assert.ok(bounds.x>=0&&bounds.x+bounds.width<=320&&bounds.y>=box.y-17);
+  assert.ok(bounds.x>=0&&bounds.x+bounds.width<=1920&&bounds.y>=box.y-17);
   assert.ok(bounds.y+bounds.height<=box.y+box.height+17);
   await host.emulateMedia({reducedMotion:'reduce'});
   await host.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('edge').getBBox().y>=0);
   assert.equal(await host.locator('.dot').first().evaluate(dot=>getComputedStyle(dot,'::after').animationName),'none');
+  await host.locator('#open').click();
   await host.setViewportSize({width:1280,height:720});
   await host.evaluate(()=>{local.playing=false;state('one',{playing:false});});
   assert.equal(await host.locator('#info').textContent(),'Paused');
@@ -516,6 +646,7 @@ async function transitionAudioChecks(browser,errors){
     stream.src='blob:queued';stream.duration=200;stream.currentTime=.1;
     const loaded=await call('loadTrack','https://soundcloud.com/a/queued');
     const restored=stream.muted;
+    await call('loadTrack','https://soundcloud.com/a/queued'); // opening it again keeps the guard against a late autoplay
     await call('setEndPlan',{token:'queued',current:'https://soundcloud.com/a/queued',next:null,duration:200,enabled:false});
     // A second autoplay attempt after the queue track starts is also silent before native play.
     document.querySelector('.playbackSoundBadge__titleLink').href='/a/unrelated-again';stream.src='blob:unrelated-again';
@@ -611,6 +742,22 @@ async function mediaAdapterChecks(browser,errors){
   await p.close();console.log('PASS actual media adapter waiting, advancing recovery, stream mismatch and deliberate pause');
 }
 
+async function pausedInAdChecks(browser,errors){
+  const p=await panel(browser,false,errors);
+  await p.evaluate(()=>{
+    // An ad is playing (another length) when the host pauses: the guest stops too, and the ad is not skipped.
+    local.waiting=true;local.duration=30;local.position=3;commands.length=0;state('one',{playing:false});
+  });
+  await p.waitForFunction(()=>!local.playing);
+  await p.evaluate(()=>{local.waiting=false;}); // a paused player no longer reads as interrupted
+  await p.waitForTimeout(1200);
+  assert.deepEqual(await p.evaluate(()=>commands.map(([fn])=>fn).filter(fn=>['play','pause','seek','loadTrack'].includes(fn))),['pause']);
+  await p.evaluate(()=>{commands.length=0;state('one',{playing:true});});
+  await p.waitForFunction(()=>local.playing);
+  assert.equal(await p.evaluate(()=>commands.some(([fn])=>fn==='seek')),false,'resuming does not skip the ad either');
+  await p.close();console.log('PASS a host pause reaches a guest during an ad without skipping it');
+}
+
 async function feedbackChecks(browser,errors){
   const p=await panel(browser,false,errors);
   await p.evaluate(()=>{local.waiting=true;commands.length=0;
@@ -703,6 +850,7 @@ async function restartChecks(browser,errors){
   assert.ok(saved.position>=45&&saved.position<60);
   assert.ok(await inRoom(host));
   // A second loss after pressing End must not bring the Jam back.
+  await host.waitForTimeout(600);
   await host.getByRole('button',{name:'End Jam'}).click();
   await host.getByRole('button',{name:'End for everyone?'}).click();
   await host.evaluate(()=>{sent.length=0;socket.close();});
@@ -714,7 +862,7 @@ async function restartChecks(browser,errors){
   await guest.waitForFunction(()=>sent.filter(m=>m.type==='enter').length>=2,null,{timeout:8000});
   assert.ok(await inRoom(guest));
   await guest.evaluate(()=>{window.gone=false;});
-  await guest.waitForFunction(()=>!document.querySelector('#jam-extension-root').shadowRoot.querySelector('#hype').disabled,null,{timeout:8000});
+  await guest.waitForFunction(()=>!document.querySelector('#jam-extension-root').shadowRoot.querySelector('#leave').disabled||document.querySelector('#jam-extension-root').shadowRoot.querySelector('#resync').disabled,null,{timeout:8000});
   assert.equal(await guest.evaluate(()=>sent.some(m=>m.restore)),false);
   await guest.close();
   console.log('PASS after a server restart the host reopens the Jam, guests wait, and an ended Jam stays ended');
@@ -724,39 +872,31 @@ async function restartChecks(browser,errors){
   const browser=await chromium.launch({executablePath:EDGE});
   // The released panel is closed to the page; these checks need to look inside it.
   const newPage=browser.newPage.bind(browser);
-  browser.newPage=async(...args)=>{const page=await newPage(...args);await page.addInitScript(()=>{
-    const attach=Element.prototype.attachShadow;Element.prototype.attachShadow=function(){return attach.call(this,{mode:'open'});};});return page;};
+  const openPanels=target=>target.addInitScript(()=>{
+    const attach=Element.prototype.attachShadow;Element.prototype.attachShadow=function(){return attach.call(this,{mode:'open'});};});
+  browser.newPage=async(...args)=>{const page=await newPage(...args);await openPanels(page);return page;};
+  const newContext=browser.newContext.bind(browser);
+  browser.newContext=async(...args)=>{const context=await newContext(...args);await openPanels(context);return context;};
   const errors=[];
   try{
     await transitionAudioChecks(browser,errors);
     await mediaAdapterChecks(browser,errors);
+    await pausedInAdChecks(browser,errors);
     await feedbackChecks(browser,errors);
     await queueSurfaceChecks(browser,errors);
     await panelChecks(browser,errors);
     await arrivalChecks(browser,errors);
-    await chatChecks(browser,errors);await welcomeChecks(browser,errors);
+    await chatChecks(browser,errors);await chatTimeChecks(browser,errors);await welcomeChecks(browser,errors);
     await directChecks(browser,errors);
     await visibleLeaveChecks(browser,errors);
+    await oneJamChecks(browser,errors);
     await roomControlChecks(browser,errors);
     await confirmedJoinChecks(browser,errors);
     await dockingChecks(browser,errors);
-    await chargedHypeChecks(browser,errors);
     await photoChecks(browser,errors);
     await startTwice(browser,errors);
     await restartChecks(browser,errors);
     const page=await panel(browser,true,errors);
-    for(const motion of ['reduce','no-preference']){
-      await page.emulateMedia({reducedMotion:motion});
-      const remove=page.getByRole('button',{name:'Remove two from the queue'});
-      await remove.focus();
-      await page.evaluate(()=>receive({type:'hype'}));
-      assert.equal(await page.locator('#say').textContent(),'Hype!');
-      assert.equal(await page.locator('#info').textContent(),motion==='reduce'?'Hype!':'2 listening');
-      assert.ok(await remove.evaluate(b=>b.matches(':focus')));
-      await page.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.querySelector('#say').textContent!=='Hype!');
-      assert.ok(await remove.evaluate(b=>b.matches(':focus')));
-    }
-    console.log('PASS Hype feedback and keyboard focus in both motion modes');
     await page.getByRole('button',{name:'Play three now'}).click();
     assert.equal(await page.evaluate(()=>sent.find(m=>m.type==='next').id),'three');
     await page.evaluate(()=>state('one',{track:{...track('one'),id:'copy'},position:0}));

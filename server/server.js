@@ -15,7 +15,7 @@ const NOT_TRACKS = new Set(['tracks','likes','reposts','albums','sets','popular-
 function cleanTrack(t){
   if(!t||typeof t!=='object')return null;
   let u;try{u=new URL(t.url);}catch{return null;}
-  if(u.protocol!=='https:'||!['soundcloud.com','www.soundcloud.com','m.soundcloud.com'].includes(u.host)||u.username||u.password||!/^\/[\w-]+\/[\w-]+\/?$/.test(u.pathname))return null;
+  if(u.protocol!=='https:'||!['soundcloud.com','www.soundcloud.com','m.soundcloud.com'].includes(u.host)||u.username||u.password||u.pathname.length>512||!/^\/[\w-]+\/[\w-]+\/?$/.test(u.pathname))return null;
   const path=u.pathname.replace(/\/$/,''),[artist,slug]=path.slice(1).split('/');
   if(NOT_TRACKS.has(slug)||artist==='discover')return null;
   const text=(v,fallback)=>typeof v==='string'&&v.trim()?v.trim().slice(0,200):fallback;
@@ -48,6 +48,8 @@ const nameOf=s=>s.name||(s.host?'Host':'Guest');
 
 const inviteImage=readFileSync(join(__dirname,'invite-icon.png'));
 const publicOrigin=process.env.RENDER_EXTERNAL_URL||'https://soundcloud-jam-server.onrender.com';
+// The store's copy of the extension: the invite page asks it whether it is installed (externally_connectable in its manifest).
+const EXTENSION=process.env.EXTENSION_ID||'kcbdobeeflkjamigkedmcimlkleebmij';
 function serveInvite(res,id){
   const room=rooms.get(id);
   const target=room&&new URL(room.track.url);
@@ -63,22 +65,44 @@ function serveInvite(res,id){
 <meta property="og:image" content="${publicOrigin}/invite-icon.png"><meta property="og:image:alt" content="SoundJams">
 <meta name="twitter:card" content="summary">
 <style>
-body{margin:0;min-height:100svh;display:grid;place-items:center;background:#18151a;color:#f8f1f7;font:16px system-ui}
-main{width:min(30rem,calc(100% - 3rem));text-align:center}
-p{color:#d0c1ce;line-height:1.55}
-a{display:inline-block;padding:.8rem 1.25rem;border-radius:2rem;background:#763462;color:white;font-weight:650}
-details{margin:1rem auto;text-align:left;max-width:24rem}
-summary{cursor:pointer}
-details a{background:none;padding:0;text-decoration:underline}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#18151a;color:#f2f2f7;font:16px/1.55 system-ui}
+main{width:min(26rem,calc(100% - 3rem))}
+img{display:block;margin:0 0 0 -20px}
+h1{margin:4px 0 8px;font-size:26px;line-height:1.2;letter-spacing:-.02em}
+p{margin:0 0 16px;color:#a1a1a6}
+#get{display:block;margin:24px 0 12px;padding:12px 18px;border-radius:8px;background:#f2f2f7;color:#111;font-weight:650;text-align:center;text-decoration:none}
+#get:hover{background:#fff}
+#song{color:#f2f2f7}
+a:focus-visible{outline:2px solid #f2304b;outline-offset:3px}
+@media(pointer:coarse){.desktop{display:none!important}}
+@media(pointer:fine){.phone{display:none}}
+.checking main{visibility:hidden}
 </style></head><body><main>
-<img src="/invite-icon.png" width="80" height="80" alt="">
+<img src="/invite-icon.png" width="96" height="96" alt="">
 <h1>${title}</h1>
-${target?`<p>${description}</p><a href="${target.href}">Open Jam on SoundCloud</a>
-<p>On a phone? Open this link on a computer to join.</p>
-<details><summary>Need to install SoundJams?</summary>
-<ol><li>Download and unzip the <a href="https://github.com/INSWID20/SoundJams-extension/archive/refs/heads/main.zip" target="_blank" rel="noopener">SoundJams ZIP</a>.</li>
-<li>In Chrome, Edge, or Brave, open Extensions, turn on Developer mode, then choose Load unpacked and select the extracted <code>extension</code> folder.</li>
-<li>Return to this invite and select Open Jam on SoundCloud.</li></ol></details>`:'<p>This Jam has ended. Ask the host for a new invite.</p>'}
+${target?`<p>${description}</p>
+<p class="phone">SoundJams works on a computer. Open this link there to join.</p>
+<div class="desktop"><p>You need the free SoundJams extension to listen along. Add it, then come back to this tab: the Jam opens by itself.</p>
+<a id="get" href="https://chromewebstore.google.com/detail/soundjams/kcbdobeeflkjamigkedmcimlkleebmij" target="_blank" rel="noopener">Add SoundJams to your browser</a>
+<p>Already have it? <a id="song" href="${target.href}">Open Jam on SoundCloud</a></p></div>
+<script>
+(()=>{
+  // The chat key stays after the #, which browsers never send to a server. Hand it on to the song's address.
+  const song=document.getElementById('song'),key=/^#k=([\\w-]{22})$/.exec(location.hash);
+  if(key)song.href+='&k='+key[1];
+  const show=()=>document.documentElement.classList.remove('checking');
+  // Back from the store: a page only sees an extension that was there when it loaded.
+  let went=false;
+  document.getElementById('get').onclick=()=>{went=true;};
+  addEventListener('focus',()=>{if(went)location.reload();});
+  if(!window.chrome?.runtime?.sendMessage)return;
+  document.documentElement.classList.add('checking');setTimeout(show,1500);
+  try{chrome.runtime.sendMessage('${EXTENSION}',{type:'installed'},yes=>{
+    void chrome.runtime.lastError;
+    if(yes===true)location.replace(song.href);else show();
+  });}catch{show();}
+})();
+</script>`:'<p>This Jam has ended. Ask the host for a new invite.</p>'}
 </main></body></html>`);
 }
 
@@ -95,8 +119,8 @@ const server=http.createServer((req,res)=>{
   res.writeHead(404);res.end();
 });
 const rooms=new Map(),connections=new Map(); // open connections per visitor address
-// Big enough for a host's tab to hand back a full 40-track queue.
-const ws=new WebSocketServer({server,maxPayload:65536});
+// Big enough for a host's tab to hand back a full 40-track queue, whatever the titles. Anything else over 64 KB is refused below.
+const ws=new WebSocketServer({server,maxPayload:262144});
 // Where this listener's chat starts. Kept by listener id, so a reload doesn't lose what they had already seen.
 function joinChat(r,s){
   if(r.since.has(s.listenerId))return;
@@ -115,7 +139,21 @@ function broadcast(r,only){
   const people=active.map(s=>({id:s.canHost?s.listenerId:undefined,listenerId:s.listenerId,name:nameOf(s),host:!!s.host,avatar:s.avatar}));
   const state={type:'state',track:r.track,queue:r.queue,playing:r.playing,position:position(r),at:Date.now(),listeners:active.length,hostOnline:active.some(s=>s.host),guestQueueOpen:r.guestQueueOpen,locked:r.locked,people};
   // An invite preview sees no chat, and each listener only what was said since they joined.
-  for(const s of only?[only]:r.peers)s.send(JSON.stringify(s.preview?state:{...state,chat:r.chat.filter(line=>line.n>r.since.get(s.listenerId))}));
+  for(const s of only?[only]:r.peers){
+    if(s.bufferedAmount>1e6){s.terminate();continue;} // too slow to keep up: it reconnects instead of filling memory
+    s.send(JSON.stringify(s.preview?state:{...state,chat:r.chat.filter(line=>line.n>r.since.get(s.listenerId))}));
+  }
+}
+// Every update goes to everyone, so one flooding person costs the whole room's traffic. A burst of ten goes out
+// at once (more than anyone needs by hand); past that it is four a second, each carrying the latest state.
+function share(r){
+  const now=Date.now();
+  r.spare=Math.min(10,(r.spare??10)+(now-(r.sharedAt??now))/250);r.sharedAt=now;
+  if(r.spare<1)return shareSoon(r,250);
+  r.spare--;broadcast(r);
+}
+function shareSoon(r,wait){
+  r.later??=setTimeout(()=>{r.later=null;if(rooms.get(r.id)===r)share(r);},wait).unref();
 }
 ws.on('connection',(s,req)=>{
   // ws emits 'error' for a bad frame (e.g. over maxPayload); without a listener that crashes the server. ws closes the socket itself.
@@ -133,14 +171,22 @@ ws.on('connection',(s,req)=>{
   if((connections.get(addr)||0)>=10)return s.close(1008);
   connections.set(addr,(connections.get(addr)||0)+1);
   s.on('close',()=>{const n=connections.get(addr)-1;if(n>0)connections.set(addr,n);else connections.delete(addr);});
-  let r,burst=0,last=Date.now(),hypeAt=0,chatAt=0,lookingUp=false;s.seen=Date.now();
+  let r,burst=0,last=Date.now(),hypeAt=0,chatAt=0,profileAt=0,lookingUp=false;s.seen=Date.now();
   s.on('pong',()=>{s.seen=Date.now();});
   const error=(message,code)=>s.send(JSON.stringify({type:'error',message,code}));
+  // A new name or photo shows at once; more within a second wait, and only the last one is sent.
+  const shareProfile=()=>{
+    const wait=profileAt+1000-Date.now();
+    if(wait>0)return shareSoon(r,wait);
+    profileAt=Date.now();share(r);
+  };
   s.on('message',raw=>{
     s.seen=Date.now();
     if(Date.now()-last>1000){burst=0;last=Date.now();}
     if(++burst>40)return s.close(1008);
-    let m;try{m=JSON.parse(raw);}catch{return;}if(!m||typeof m!=='object')return;
+    let m;try{m=JSON.parse(raw);}catch{}
+    if(raw.length>65536&&(r||typeof m?.restore!=='string'))return s.close(1009);
+    if(!m||typeof m!=='object')return;
     if(m.type==='ping')return s.send(JSON.stringify({type:'pong',sent:m.sent,at:Date.now()}));
     if(r&&!r.peers.has(s))return;
     if(!r){
@@ -170,6 +216,10 @@ ws.on('connection',(s,req)=>{
       s.host=!!s.host||m.key===r.key;
       const resumed=!s.host&&m.roomAccess===true&&r.guests.get(m.resume);
       if(r.locked&&!s.host&&!resumed){r=null;return error('This Jam is locked. Ask the host to unlock it.','locked');}
+      // shortcut: every update goes to everyone, so a room's traffic grows with the square of its size; raise with smaller updates.
+      // Ten more seats are only for listeners coming back, so newcomers can't take the place of someone who lost connection.
+      const replaces=resumed&&[...r.peers].some(p=>p.resumeToken===m.resume);
+      if(!s.host&&!replaces&&r.peers.size>=(resumed?60:50)){r=null;return error('This Jam is full.');}
       s.name=cleanName(m.name);
       s.listenerId=resumed||randomUUID();
       s.roomAccess=m.roomAccess===true;
@@ -187,7 +237,7 @@ ws.on('connection',(s,req)=>{
       if(!s.host&&!s.preview)r.hadGuest=true;
       rememberGuest(r,s);
       if(!s.preview)joinChat(r,s);
-      s.send(JSON.stringify({...welcome(r,s),me:s.listenerId}));
+      s.send(JSON.stringify(welcome(r,s)));
       if(s.preview)return broadcast(r,s);
     }else if(s.preview){
       if(m.type!=='join'||!rooms.has(r.id))return;
@@ -197,7 +247,7 @@ ws.on('connection',(s,req)=>{
         return s.close();
       }
       s.preview=false;r.hadGuest=true;s.name=cleanName(m.name);joinChat(r,s);
-      if(rememberGuest(r,s))s.send(JSON.stringify({...welcome(r,s),me:s.listenerId}));
+      if(rememberGuest(r,s))s.send(JSON.stringify(welcome(r,s)));
     }else if(m.type==='synced'){
       const active=members(r);
       if(s.host||s.synced||m.track!==r.track.id||!r.playing||!active.some(p=>p.host))return;
@@ -206,12 +256,16 @@ ws.on('connection',(s,req)=>{
       for(const listener of active)listener.send(JSON.stringify({...arrival,self:listener===s}));
       return;
     }else if(m.type==='name'){
-      s.name=cleanName(m.name);
+      const name=cleanName(m.name);
+      if(s.name===name)return;
+      s.name=name;
+      return shareProfile();
     }else if(m.type==='avatar'){
       // Only a public SoundCloud filename, or the built-in signed-in placeholder.
       const avatar=typeof m.avatar==='string'&&/^(?:default|avatars-[\w-]{1,180}\.(?:jpe?g|png|webp|avif))$/i.test(m.avatar)?m.avatar:undefined;
       if(s.avatar===avatar)return;
       s.avatar=avatar;
+      return shareProfile();
     }else if(m.type==='add'){
       if(!s.host&&!r.guestQueueOpen)return error('The host has paused guest queueing.');
       const addedBy=nameOf(s);
@@ -230,7 +284,7 @@ ws.on('connection',(s,req)=>{
           if(!rooms.has(room.id)||!room.peers.has(s)||room.queue!==queue)return;
           if(!s.host&&!room.guestQueueOpen)return error('The host has paused guest queueing.');
           if(room.queue.length>=40)return error('The queue is full.');
-          room.queue.push({...track,addedBy});broadcast(room);
+          room.queue.push({...track,addedBy});share(room);
         });
       }
       const track=cleanTrack({url:m.url,title:m.title,artist:m.artist});
@@ -247,12 +301,15 @@ ws.on('connection',(s,req)=>{
       // One message a second per person; the room keeps the last 50.
       // Encrypted in the sender's browser with a key from the invite link, which never reaches this server.
       const text=m.text;
-      if(typeof text!=='string'||!/^[\w-]{39,1200}$/.test(text)||Date.now()-chatAt<1000)return;chatAt=Date.now();
+      if(typeof text!=='string'||!/^[\w-]{39,1200}$/.test(text))return;
+      if(Date.now()-chatAt<1000)return error('Slow down a little: that message wasn’t sent.','slow');
+      chatAt=Date.now();
       // And five in five seconds per address, so extra tabs or reconnecting don't get round the limit.
+      for(const [addr,times] of r.talk)if(chatAt-times.at(-1)>=5000)r.talk.delete(addr); // addresses are not kept longer than needed
       const recent=(r.talk.get(s.addr)||[]).filter(t=>chatAt-t<5000);
-      if(recent.length>=5)return error('Slow down a little: that message wasn’t sent.');
+      if(recent.length>=5)return error('Slow down a little: that message wasn’t sent.','slow');
       r.talk.set(s.addr,[...recent,chatAt]);
-      r.chat.push({n:++r.said,from:s.listenerId,name:nameOf(s),host:s.host||undefined,avatar:s.avatar,text});
+      r.chat.push({n:++r.said,song:r.track.id.slice(0,8),from:s.listenerId,name:nameOf(s),host:s.host||undefined,avatar:s.avatar,text});
       if(r.chat.length>50)r.chat.shift();
     }else if(s.host){
       if(m.type==='lock'&&typeof m.locked==='boolean')r.locked=m.locked;
@@ -286,7 +343,7 @@ ws.on('connection',(s,req)=>{
         r.track=r.queue.splice(i,1)[0];anchor(r,0);
       }
       // The host ends the Jam for everyone; without this, guests sit in a paused room until it expires.
-      else if(m.type==='end'){const bye=JSON.stringify({type:'ended'});for(const p of r.peers)p.send(bye);r.peers.clear();rooms.delete(r.id);ended(r,Date.now());return;}
+      else if(m.type==='end'){const bye=JSON.stringify({type:'ended'});for(const p of r.peers){p.send(bye);p.close(1000);}r.peers.clear();rooms.delete(r.id);ended(r,Date.now());return;}
       else if(m.type==='remove'){const i=r.queue.findIndex(t=>t.id===m.id);if(i<0)return;r.queue.splice(i,1);}
       else if(m.type==='track'){
         const track=cleanTrack(m);if(!track)return error('That track cannot be shared.');
@@ -296,16 +353,16 @@ ws.on('connection',(s,req)=>{
       }
       else return;
     }else return;
-    broadcast(r);
+    share(r);
   });
   s.on('close',()=>{if(!r||!r.peers.delete(s)||s.preview)return;// A host that reloaded has a new connection already: only pause when no host is left.
-    if(s.host&&![...r.peers].some(p=>p.host)){anchor(r,position(r));r.playing=false;}r.lastLeft=Date.now();broadcast(r);});
+    if(s.host&&![...r.peers].some(p=>p.host)){anchor(r,position(r));r.playing=false;}r.lastLeft=Date.now();share(r);});
 });
 // Empty rooms expire after 10 min, or 1 min if no guest ever joined (stops room-slot flooding).
 function expire(now=Date.now()){
   for(const [id,r] of rooms)if(!members(r).length&&now-r.lastLeft>(r.hadGuest?600000:60000)){
     rooms.delete(id);ended(r,r.lastLeft);
-    for(const p of r.peers)p.send(JSON.stringify({type:'ended'}));
+    for(const p of r.peers){p.send(JSON.stringify({type:'ended'}));p.close(1000);}
     r.peers.clear();
   }
 }

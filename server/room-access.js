@@ -9,7 +9,7 @@ function roomId(secret){
 
 function welcome(room,peer){
   return {type:'welcome',room:room.id,host:!!peer.host,key:peer.host?room.key:undefined,restore:peer.host?room.restore:undefined,
-    roomAccess:peer.roomAccess||undefined,resume:peer.resumeToken};
+    roomAccess:peer.roomAccess||undefined,resume:peer.resumeToken,me:peer.listenerId};
 }
 
 function rememberGuest(room,peer){
