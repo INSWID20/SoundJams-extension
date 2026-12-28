@@ -443,6 +443,7 @@ const icon=d=>`<svg viewBox="0 0 16 16" width="16" height="16" fill="none" strok
 const ICON={
   send:icon('<path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2"/>'),
   person:icon('<circle cx="8" cy="5" r="2.7"/><path d="M2.5 14c0-5.5 11-5.5 11 0"/>'),
+  more:icon('<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5"/>'),
   fold:icon('<path d="M4 6l4 4 4-4"/>'),
   link:icon('<path d="M6.5 9.5l3-3"/><path d="M7.5 4.5l1-1a2.8 2.8 0 014 4l-1 1"/><path d="M8.5 11.5l-1 1a2.8 2.8 0 01-4-4l1-1"/>'),
   check:icon('<path d="M3.5 8.5l3 3 6-7"/>'),
@@ -458,7 +459,7 @@ shadow.innerHTML=`<style>
 /* 340px where the side margin has room; narrower (down to 260px) where it would cover SoundCloud's 1240px column. */
 .dock{--inset:clamp(20px,4vw,26px);position:fixed;right:var(--inset);bottom:76px;width:min(clamp(260px,calc((100% - 1240px) / 2 - var(--inset) - 6px),340px),calc(100vw - 2 * var(--inset)));max-height:calc(100dvh - 90px);z-index:2147483000;display:flex;flex-direction:column;align-items:stretch;gap:10px;
   font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#F2F2F7;color-scheme:dark;
-  --bg:#1C1C1E;--raise:#2C2C2E;--line:rgba(255,255,255,.08);--text:#F2F2F7;--dim:#A1A1A6;--faint:#8E8E93;--live:#F2304B;--warn:#FFD60A}
+  --bg:#1C1C1E;--raise:#2C2C2E;--line:rgba(255,255,255,.08);--text:#F2F2F7;--dim:#C2B9C7;--faint:#AAA1B0;--live:#F2304B;--warn:#FFD60A;--rim:rgb(255,196,228)}
 ::selection{background:rgba(242,48,75,.35)}
 p,h4,ol{margin:0;padding:0}
 button,input{font:inherit;color:inherit}
@@ -471,6 +472,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--live);outline-o
 .ghost:hover{background:var(--raise);color:var(--text)}
 .icon{flex:none;width:28px;height:28px;border-radius:14px;color:var(--dim);transition:background .15s,color .15s,transform .25s}
 .icon:hover{background:var(--raise);color:var(--text)}
+#copy{padding:0 12px 0 10px;margin-right:2px;background:#56344c;color:#ffe2f0;font-weight:600}#copy:hover:enabled{background:#6b4260;color:#fff}
 
 .dock.left{left:var(--inset);right:auto}
 .dock:not(.expanded) .open{touch-action:none;cursor:grab}
@@ -480,35 +482,37 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--live);outline-o
 @keyframes open{from{opacity:0;transform:translateY(6px) scale(.98)}}
 .glow{position:absolute;inset:0 0 auto;height:190px;pointer-events:none;z-index:-1;overflow:hidden;
   background:radial-gradient(ellipse at 88% 12%,#4d364d,transparent 76%);mask-image:linear-gradient(#000 15%,transparent)}
-.glow img{width:100%;height:100%;object-fit:cover;filter:blur(25px) saturate(145%);opacity:.43;transform:scale(1.3)}
-header{display:flex;justify-content:flex-end;align-items:center;gap:4px;padding:9px 11px 6px;min-height:47px}
+.glow img{width:100%;height:100%;object-fit:cover;filter:blur(25px) saturate(145%) brightness(.33);opacity:.65;transform:scale(1.3)}
+header{display:flex;justify-content:flex-end;align-items:center;gap:4px;padding:10px 10px 6px 8px;min-height:48px}
 header .msg{flex:1;overflow-wrap:anywhere;color:var(--text);font-weight:500}
 #peopleToggle{margin-right:auto}
 /* Narrow panel: the faces stand for People, so Invite, options and fold always fit. */
-@container(max-width:330px){#peopleToggle{font-size:0;gap:0}#faces span:nth-child(4){display:none}}
+@container(max-width:330px){#peopleToggle{font-size:0;gap:0}#queue li button:not(.icon){width:30px;padding:0}#queue li button span{display:none}#faces span:nth-child(4){display:none}}
 .body{padding:12px 16px 15px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:#3A3A3C transparent}
 .msg{color:var(--dim);font-size:12.5px}
 .dot{width:8px;height:8px;border-radius:50%;background:#636366;flex:none;position:relative}
 .dock.live .dot{background:var(--live)}
-.dock.live .dot:after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--live);animation:pulse 2s ease-out infinite}
 .dock.warn .dot{background:var(--warn)}
-@keyframes pulse{from{transform:scale(1);opacity:.6}to{transform:scale(2.8);opacity:0}}
 
 .room{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .now{display:flex;align-items:center;gap:12px;min-width:0}
-.art{width:56px;height:56px;border-radius:9px;background:var(--raise);flex:none;display:grid;place-items:center;color:var(--faint);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
+.art{width:56px;height:56px;border-radius:9px;background:#3a2c3f;flex:none;display:grid;place-items:center;color:#d9bfd2;overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
 .art img{width:100%;height:100%;object-fit:cover;display:block}
 .meta{min-width:0}.meta p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.title{font-weight:650;font-size:18px;letter-spacing:-.025em}.artist{color:#d2cdd7;font-size:12.5px}
+.meta .title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+.title{font-weight:650;font-size:16px;line-height:1.25;letter-spacing:-.015em}.artist{margin-top:2px;color:#d8d0dc;font-size:13px}
 .meta a{color:inherit;text-decoration:none}.meta a[href]:hover{text-decoration:underline}.meta a:focus-visible{outline:2px solid var(--live);outline-offset:-2px}
 
 .rail{height:4px;border-radius:2px;background:#3A3A3C;overflow:hidden}
 .fill{height:100%;width:0;background:var(--text);border-radius:2px}
 #music{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .tabs{display:flex;gap:18px;border-bottom:1px solid var(--line)}
-.tabs button{height:30px;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--faint);font-size:13px;font-weight:600}
+.tabs button{height:32px;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--dim);font-size:13px;font-weight:600}
+.tabs button:hover{color:var(--text)}
 .tabs button[aria-pressed=true]{color:var(--text);border-bottom-color:var(--live)}
-#unread{width:7px;height:7px;border-radius:50%;background:var(--live)}
+#unread{min-width:17px;height:17px;padding:0 5px;border-radius:9px;background:#56344c;color:#ffe2f0;font-size:11px;font-weight:650;font-style:normal;line-height:17px;text-align:center;font-variant-numeric:tabular-nums}
+/* Folded: a still pink ring round the dot until the new messages are seen. */
+.dock.unread:not(.expanded) .dot{box-shadow:0 0 0 1.5px #241d29,0 0 0 2.75px #ffc4e4}
 #messages{display:flex;flex-direction:column;gap:2px;height:238px;max-height:36dvh;margin:0 -4px 0 0;padding-right:4px}
 #messages li{flex:none;align-items:flex-end;gap:8px;min-height:0;padding:0}
 #messages li:first-child{margin-top:auto}
@@ -516,11 +520,11 @@ header .msg{flex:1;overflow-wrap:anywhere;color:var(--text);font-weight:500}
 #messages .listener-avatar{width:26px;height:26px;font-size:11px}
 #messages li:not(.last) .listener-avatar{visibility:hidden}
 #messages div{min-width:0;max-width:78%}
-#messages small{display:block;margin:0 0 3px 10px;color:var(--faint);font-size:11px}
+#messages small{display:block;margin:0 0 3px 10px;color:var(--dim);font-size:12px}
 #messages p{width:fit-content;max-width:100%;padding:7px 11px;border-radius:15px;background:var(--raise);font-size:13px;line-height:1.35;overflow-wrap:anywhere}
 #messages li.mine{justify-content:flex-end}#messages li.mine p{margin-left:auto;background:#5a3552;color:#fff0f6}
 #messages li.empty{margin:auto;font-size:12.5px}
-#messages .del{flex:none;width:22px;height:22px;border-radius:11px;opacity:0}
+#messages .del{flex:none;width:24px;height:24px;border-radius:12px;opacity:0}
 #messages li:hover .del,#messages .del:focus-visible{opacity:1}
 #messages .host-label{padding:1px 5px;font-size:10px}
 #chatForm{display:block;position:relative;margin-top:10px}
@@ -543,17 +547,23 @@ header .msg{flex:1;overflow-wrap:anywhere;color:var(--text);font-weight:500}
 .room-menu{display:grid;gap:2px}
 .room-menu button{justify-self:stretch;justify-content:flex-start;min-height:34px;padding:0 8px;margin:0 -8px;border-radius:8px;font-size:12.5px}
 .room-menu button:hover:enabled{background:var(--raise)}
-#roomSettings small{color:var(--faint);font-size:11px;margin-top:6px}
+#roomSettings small{color:var(--faint);font-size:11.5px;margin-top:6px}
 
 h4{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--dim)}
 h4 span{font-weight:400;color:var(--faint);font-variant-numeric:tabular-nums}
-ol{list-style:none;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;margin-top:6px;max-height:132px;overflow:auto;scrollbar-width:thin;scrollbar-color:#3A3A3C transparent}
+ol{list-style:none;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;margin-top:4px;overflow:auto;scrollbar-width:thin;scrollbar-color:#3A3A3C transparent}
 li{display:flex;align-items:center;gap:8px;min-height:43px;padding:4px 4px 4px 0;border-radius:8px}
-li .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-li .t small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dim);font-size:11.5px}
+li .t{flex:1;min-width:0;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+li .by{display:flex;margin-top:1px;color:var(--dim);font-size:12px;line-height:1.35}
+li .by small{font-size:inherit;overflow:hidden;text-overflow:ellipsis}
+li .by small+small{flex:none;max-width:68%;color:var(--faint)}li .by small+small::before{content:"·";margin:0 5px}
+/* Whole rows only: as many as the window has room for, and scrolling stops on a row. */
+#queue{--rows:3;max-height:calc(var(--rows)*48px - 2px);scroll-snap-type:y mandatory;margin-right:-6px;padding-right:2px}
+#queue li{height:46px;min-height:0;scroll-snap-align:start}#queue li.empty{height:28px}
+@media(min-height:860px){#queue{--rows:4}}@media(min-height:1000px){#queue{--rows:5}}
 li button{height:28px;padding:0 10px;border-radius:13px;background:var(--raise);font-size:12px;font-weight:600;transition:background .15s}
 li button:hover{background:#3A3A3C}
-li .icon{width:26px;height:26px;padding:0;background:none}
+li .icon{width:28px;padding:0;background:none}
 li.empty{min-height:24px;color:var(--dim);font-size:12px}
 form{display:flex;gap:6px;margin-top:8px}
 input{flex:1;min-width:0;height:34px;border-radius:10px;border:1px solid var(--line);background:#141416;padding:0 11px;font-size:12.5px;caret-color:var(--live)}
@@ -565,7 +575,7 @@ form button:hover{background:#3A3A3C}
 .listener-avatar{display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:50%;overflow:hidden;background:#493444;color:#ffdeeb;font-size:12px;font-weight:600}
 .listener-avatar img{width:100%;height:100%;object-fit:cover}
 .listener-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
-.host-label{font-size:11px;color:var(--dim);padding:3px 7px;border-radius:6px;background:var(--raise)}
+.host-label{flex:none;font-size:11px;color:var(--dim);padding:3px 7px;border-radius:6px;background:var(--raise)}
 .person-actions{position:relative;flex:none}
 .person-actions summary{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;list-style:none;cursor:pointer;color:var(--dim)}
 .person-actions summary::-webkit-details-marker{display:none}
@@ -585,7 +595,7 @@ form button:hover{background:#3A3A3C}
 #welcome li span{padding-top:2px;text-wrap:pretty}
 #welcome b{font-weight:650;white-space:nowrap}
 #welcome button{width:100%;background:var(--raise);color:var(--text)}
-#welcome:not([hidden])~#note{font-size:11px;text-align:center}
+#welcome:not([hidden])~#note{font-size:12px;text-align:center}
 #addCurrent{margin-bottom:8px}
 #addForm{display:flex;gap:6px}
 #faces{display:flex;flex:none;padding-left:5px}
@@ -610,7 +620,8 @@ form button:hover{background:#3A3A3C}
 
 .pill{position:relative;flex:none;width:100%;isolation:isolate;container-type:inline-size;display:flex;align-items:center;gap:4px;height:48px;padding:0 8px 0 6px;border-radius:24px;
   box-shadow:0 10px 30px rgba(0,0,0,.5),0 1px 4px rgba(0,0,0,.3)}
-.edge{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;pointer-events:none;fill:url(#pillTint);stroke:rgba(255,213,240,.18);stroke-linejoin:round}
+.edge{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;pointer-events:none;fill:url(#pillTint);stroke:var(--rim);stroke-opacity:.32;stroke-linejoin:round}
+.aura{position:absolute;inset:0;z-index:-2;border-radius:24px;pointer-events:none;opacity:0;box-shadow:0 0 22px 3px var(--rim)}
 .pill .open{flex:1;justify-content:flex-start;min-width:0;height:36px;padding:0 10px;border-radius:18px;gap:9px}
 .pill .open:hover{background:var(--raise)}
 .pill b{font-size:14px;font-weight:650;letter-spacing:-.01em}
@@ -620,7 +631,7 @@ form button:hover{background:#3A3A3C}
 #leave:enabled:hover,#leave.confirm{background:#b72039;color:#fff}
 .pill:has(.confirm) .info{display:none}
 @container(max-width:290px){#resync:not([hidden])~#leave{padding:0 8px}.pill .open:has(~#resync:not([hidden])) .info{display:none}}
-#trackCredit{color:var(--dim);font-size:11.5px;margin:3px 0 0;overflow-wrap:anywhere}
+#trackCredit{color:var(--faint);font-size:12px;margin:0}
 
 .toast{flex:none;overflow:auto;overflow-wrap:anywhere;max-height:22dvh;max-width:min(340px,100%);padding:9px 14px;border-radius:12px;background:#2C2C2E;border:1px solid var(--line);color:var(--text);font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 .toast:empty{display:none}
@@ -632,8 +643,8 @@ form button:hover{background:#3A3A3C}
   .dock{bottom:64px;max-height:calc(100dvh - 76px);gap:8px}
   header{min-height:40px;padding-top:6px;padding-bottom:2px}
   .body{padding:8px 16px 10px;gap:8px}.room{gap:8px}
-  .art{width:44px;height:44px}.title{font-size:16px}
-  ol{max-height:90px}
+  .art{width:44px;height:44px}.title{font-size:15px}
+  #queue{--rows:2}
   .room-menu label{min-height:36px}.room-menu button{min-height:28px}
   #messages{height:168px}
   .room:has(#roomSettings:not([hidden]),#peopleSheet:not([hidden])) :is(.now,.now+div){display:none}
@@ -642,8 +653,7 @@ form button:hover{background:#3A3A3C}
 /* No room beside the 1240px column (260px + inset each side, plus scrollbar): fold to a corner button. Join and Resync keep the full pill. */
 @media(max-width:1838px){
   .dock:not(.expanded):not(:has(#join:not([hidden]),#resync:not([hidden]))){
-    right:4px;pointer-events:none;
-    &.left{left:4px;right:auto}
+    --inset:clamp(16px,calc((100% - 1240px) / 2 - 54px),20px);pointer-events:none; /* room for the circle's tallest peak */
     &>*{pointer-events:auto}
     .pill{width:48px;align-self:flex-end;padding:0}
     &.left .pill{align-self:flex-start}
@@ -651,6 +661,9 @@ form button:hover{background:#3A3A3C}
     .info,#leave,#start{display:none}
   }
 }
+
+/* Short and wide: the tall peaks would touch SoundCloud's player. */
+@media(min-width:1839px) and (max-height:720px){.dock:not(.expanded){bottom:76px}}
 
 @media(prefers-reduced-motion:reduce){
   *,*::after{animation:none!important;transition:none!important;transform:none!important}
@@ -665,7 +678,7 @@ form button:hover{background:#3A3A3C}
     <header>
       <button class="ghost" id="peopleToggle" type="button" title="People" aria-controls="peopleSheet" aria-expanded="false" hidden><span id="faces"></span>People</button>
       <button class="ghost" id="copy" aria-label="Copy invite link" title="Copy invite link">${ICON.link}<span>Invite</span></button>
-      <button class="icon" id="settingsToggle" type="button" aria-label="Room options" title="Room options" aria-controls="roomSettings" aria-expanded="false" hidden>•••</button>
+      <button class="icon" id="settingsToggle" type="button" aria-label="Room options" title="Room options" aria-controls="roomSettings" aria-expanded="false" hidden>${ICON.more}</button>
       <button class="icon" id="min" aria-label="Fold the Jam panel">${ICON.fold}</button></header>
     <div class="body">
       <p class="msg" id="msg"></p>
@@ -708,11 +721,11 @@ form button:hover{background:#3A3A3C}
       </div>
       <p class="msg" id="exitNote" hidden>Leaving locally gives up host access without ending the Jam for others.</p>
       <button class="ghost" id="localExit" hidden>Leave locally</button>
-      <p class="msg" id="note" hidden>People in a Jam see your name and SoundCloud photo. SoundJams is unofficial, not made by SoundCloud.</p>
+      <p class="msg" id="note" hidden>People in a Jam see the name you choose, never your SoundCloud username. If you’re signed in, they also see your SoundCloud photo. Unofficial, not made by SoundCloud.</p>
     </div>
   </section>
   <p class="sr" id="say" role="status"></p>
-  <div class="pill" id="pill"><svg class="edge" aria-hidden="true"><defs><linearGradient id="pillTint" x2="1" y2=".6"><stop stop-color="#302534"/><stop offset="1" stop-color="#1c1b20"/></linearGradient></defs><path id="edge"/></svg>
+  <div class="pill" id="pill"><i class="aura" id="aura" aria-hidden="true"></i><svg class="edge" aria-hidden="true"><defs><linearGradient id="pillTint" x2="1" y2=".6"><stop stop-color="#302534"/><stop offset="1" stop-color="#1c1b20"/></linearGradient></defs><path id="edge"/></svg>
     <button class="open" id="open" aria-controls="panel" aria-expanded="false"><span class="dot"></span><b>Jam</b><span class="info" id="info"></span></button>
     <button class="primary" id="start">Start Jam</button>
     <button class="primary" id="join">Join &amp; listen</button>
@@ -952,22 +965,30 @@ function oembed(url){
   return oembeds.get(url);
 }
 let artFor=null;
-// The pill's edge gradient takes the track's colour: the artwork's average, as SoundCloud tints a track page.
-const PILL_TINT=['#302534','#1c1b20']; // default, before a track's artwork is known
+// The pill takes the track's colour: the artwork's average for its body, dark enough for the pill's text on any cover, and
+// the artwork's strongest colour, light and leaning to SoundJams' pink, for its rim and glow.
+const PILL_TINT=['#302534','#1c1b20'],RIM=[255,196,228]; // default, before a track's artwork is known
+function paintPill(body,rim){
+  [...$('pillTint').children].forEach((stop,i)=>stop.setAttribute('stop-color',body[i]));
+  dock.style.setProperty('--rim',`rgb(${rim})`);
+}
 function tintPill(img){
-  const stops=$('pillTint').children;
   try{
     const c=document.createElement('canvas');c.width=c.height=16;
     const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(img,0,0,16,16);
-    const d=x.getImageData(0,0,16,16).data;let r=0,g=0,b=0;
-    for(let i=0;i<d.length;i+=4){r+=d[i];g+=d[i+1];b+=d[i+2];}
-    const n=d.length/4,avg=[r,g,b].map(v=>Math.round(v/n));
-    stops[0].setAttribute('stop-color',`rgb(${avg})`);stops[1].setAttribute('stop-color',`rgb(${avg.map(v=>Math.round(v*.6))})`); // darker end keeps the text readable
+    const d=x.getImageData(0,0,16,16).data,sum=[0,0,0],vivid=[0,0,0];let weight=0;
+    for(let i=0;i<d.length;i+=4){
+      const strength=(Math.max(d[i],d[i+1],d[i+2])-Math.min(d[i],d[i+1],d[i+2]))**2;weight+=strength;
+      for(let k=0;k<3;k++){sum[k]+=d[i+k];vivid[k]+=d[i+k]*strength;}
+    }
+    const n=d.length/4,avg=sum.map(v=>v/n),light=.3*avg[0]+.59*avg[1]+.11*avg[2],dim=Math.min(1,62/light);
+    const strong=weight/n>400?vivid.map(v=>v/weight):RIM,most=Math.max(...strong); // a grey cover has no colour to take
+    paintPill([1,.6].map(k=>`rgb(${avg.map(v=>Math.round(v*dim*k))})`),strong.map((v,k)=>Math.round((.35*255+.65*255*v/most)*.6+RIM[k]*.4)));
   }catch{} // the browser will not read this picture: keep the default tint
 }
 function showArt(url){
   if(artFor===url)return;artFor=url;$('art').innerHTML=ICON.note;$('glow').replaceChildren();
-  [...$('pillTint').children].forEach((s,i)=>s.setAttribute('stop-color',PILL_TINT[i]));
+  paintPill(PILL_TINT,RIM);
   oembed(url).then(j=>{
     if(artFor!==url||!j?.thumbnail_url)return;
     const img=new Image();img.alt='';img.onload=()=>{if(artFor===url){$('art').replaceChildren(img);$('glow').replaceChildren(img.cloneNode());}};img.src=j.thumbnail_url;
@@ -975,50 +996,95 @@ function showArt(url){
   });
 }
 
-// ---------- the pill's edge spikes out with the song while a Jam plays; still when paused or the panel is open ----------
-// player.js sends jam:level (0..1) ~30 times a second while playing. Narrow peaks travel round the edge and shoot outward
-// on the hits (never inward: a dip would open a gap the pill's shadow does not cover). Idle: plain capsule, no loop.
-let level=0,levelAt=0,env=0,size=[0,0],raf=0,last=0;
-const phase=[0,0,0],K=[11,17,23],AMP=[1,.73,.46],SPEED=[2.1,-3.3,4.7]; // spike trains round the edge, weights, rad/s
+// ---------- the pill's edge follows the song while a Jam plays; still when paused or the panel is open ----------
+// player.js measures the song once a frame (jam:level: bass, mid, treble, kick, snare, hat, lift) and the edge is drawn in
+// that same frame. Nothing moves on its own: a hit pushes peaks out where they stand and lets them fall back, the next hit
+// stands somewhere else, and the slow roll only turns while the bass is changing. Outward only: a dip would open a gap
+// the pill's shadow does not cover.
+// Peaks: how many round the edge, half their width, their height (px) and how fast they fall (s). The circle has its own
+// set: the pill's would fuse into a blob on it. Heights add up to less than the room beside the pill (see .dock right).
+const EDGES={
+  pill:{step:2,even:0,hits:[{n:9,half:34,high:17,fall:.16},{n:15,half:10,high:12,fall:.085},{n:45,half:5,high:2.8,fall:.05}],roll:[4,3.4],hum:[9,1.8]},
+  circle:{step:1,even:.7,hits:[{n:7,half:9.5,high:10.6,fall:.15},{n:11,half:5,high:7.6,fall:.08},{n:19,half:3,high:1.6,fall:.05}],roll:[3,1.6],hum:[5,.9]},
+};
+const UNEVEN=[1,.46,.8,.36,.92,.56,.7],ASIDE=[0,.13,-.1,.16,-.15,.07,-.05]; // heights and places: no two neighbours alike, so it reads as drawn, not as a gear
+const peaks=[0,1,2].map(()=>({now:0,armed:true,count:0,heights:[0,0],turns:[0,0]})); // two of each: one rises as the last still falls
+let drawnAt=0,raf=0,metering=false,shape=EDGES.pill,outline=null;
+let bass=0,bassUsual=0,bassLast=0,push=0,turn=0,hum=0,humUsual=0,rim=0,glow=0;
 const can=()=>$('dock').classList.contains('live')&&!$('dock').classList.contains('expanded')&&!document.hidden&&!reduceMotion.matches;
+function measureEdge(w,h){ // the resting outline: points, the way out from each and how tall peaks may be there, walked along the top, right cap, bottom, left cap
+  shape=w>h+20?EDGES.pill:EDGES.circle;
+  const r=h/2-.5,L=w-h,length=2*L+2*Math.PI*r,n=Math.max(48,Math.round(length/shape.step)),at=new Float32Array(n*5);
+  for(let i=0;i<n;i++){
+    let s=i*length/n,x=h/2,angle,ends=L>20?.4:1; // low peaks on the pill's round ends, or they turn square
+    if(s<L){x+=s;angle=-Math.PI/2}else if((s-=L)<Math.PI*r){x+=L;angle=s/r-Math.PI/2}else if((s-=Math.PI*r)<L){x+=L-s;angle=Math.PI/2}else angle=(s-L)/r+Math.PI/2;
+    if(Math.abs(angle)===Math.PI/2)ends=Math.min(1,ends+Math.min(s,L-s)/45);
+    const dx=Math.cos(angle),dy=Math.sin(angle);at.set([x+r*dx,h/2+r*dy,dx,dy,ends],i*5);
+  }
+  outline={n,length,at};
+}
 function drawEdge(){
-  const[w,h]=size,r=h/2-.5,L=w-h,P=2*L+2*Math.PI*r,N=Math.max(48,Math.round(P/1.6)),a=17*env,pts=[];
-  if(!w)return;
-  for(let i=0;i<N;i++){
-    let s=i*P/N,x=h/2,ang; // walk the capsule: top edge, right cap, bottom edge, left cap
-    if(s<L){x+=s;ang=-Math.PI/2}else if((s-=L)<Math.PI*r){x+=L;ang=s/r-Math.PI/2}else if((s-=Math.PI*r)<L){x+=L-s;ang=Math.PI/2}else ang=(s-L)/r+Math.PI/2;
-    // Take the taller crest where waves overlap. Adding and clipping flattens the tips.
-    let spike=0;
+  if(!outline)return;
+  const{n,length,at}=outline,parts=new Array(n);
+  for(let i=0;i<n;i++){
+    const u=i/n;let out=0;
     for(let k=0;k<3;k++){
-      const wave=K[k]*2*Math.PI*i/N+phase[k];
-      const crest=Math.max(0,Math.cos(wave))**8;
-      spike=Math.max(spike,AMP[k]*crest*(1-.85*Math.abs(Math.sin(wave))));
+      const{n:count,half,high}=shape.hits[k],p=peaks[k];let tall=0;
+      for(let j=0;j<2;j++){
+        if(p.heights[j]<.004)continue;
+        const place=u*count+p.turns[j],site=Math.floor(place),of=site%count%7,near=1-Math.abs(place-site-.5-ASIDE[of]*(1-shape.even))*length/count/half;
+        if(near>0)tall=Math.max(tall,p.heights[j]*near**2.2*(shape.even+(1-shape.even)*UNEVEN[of]));
+      }
+      tall*=high*at[i*5+4];out=k===2?out+tall:Math.max(out,tall); // fine treble teeth ride on whichever peak is taller
     }
-    const d=r+a*(.04+.96*spike);pts.push(x+d*Math.cos(ang),h/2+d*Math.sin(ang));
+    out+=bass*shape.roll[1]*(.5+.5*Math.cos(2*Math.PI*shape.roll[0]*u+turn))+hum*shape.hum[1]*(.5+.5*Math.cos(2*Math.PI*shape.hum[0]*u-turn));
+    parts[i]=(at[i*5]+out*at[i*5+2]).toFixed(1)+','+(at[i*5+1]+out*at[i*5+3]).toFixed(1);
   }
-  let path='M';for(let i=0;i<pts.length;i+=2)path+=pts[i].toFixed(1)+','+pts[i+1].toFixed(1)+'L'; // straight segments keep the tips sharp
-  $('edge').setAttribute('d',path.slice(0,-1)+'Z');
+  const edge=$('edge');
+  edge.setAttribute('d','M'+parts.join('L')+'Z'); // straight segments keep the tips sharp
+  edge.style.strokeOpacity=(.32+.68*rim).toFixed(2);edge.style.strokeWidth=(1+.6*rim).toFixed(2);
+  $('aura').style.opacity=glow.toFixed(2);
 }
-function flow(t){
-  const dt=last?Math.min(100,t-last):16;
-  if(dt<15){raf=requestAnimationFrame(flow);return;} // 60 fps cap: spikes need it, and an update costs ~0.1 ms
-  last=t;
-  const on=can()&&performance.now()-levelAt<500,goal=on?Math.sqrt(level):0;
-  env+=(goal-env)*(1-Math.exp(-dt/(!on?100:goal>env?18:145))); // snaps out on a hit, falls back fast; off: settles within ~400 ms
-  for(let k=0;k<3;k++)phase[k]+=SPEED[k]*(.4+env)*dt/1000; // louder moves faster
-  if(!on&&env<.01){env=0;raf=last=0;}else raf=requestAnimationFrame(flow);
-  drawEdge();
+const toward=(from,to,dt,up,down)=>from+(to-from)*(1-Math.exp(-dt/(to>from?up:down)));
+function moveEdge(song){
+  const t=performance.now(),dt=Math.min(.1,(t-drawnAt)/1000);drawnAt=t;
+  const lift=song[6];
+  peaks.forEach((p,k)=>{
+    const hit=song[3+k],push=hit**.55*Math.min(1,hit/.25); // dense songs rarely score a full hit: lift the middle, not the wobble in a held note
+    if(p.armed&&hit>.1){ // a new hit: stand somewhere else (golden steps never line up with the last ones)
+      p.armed=false;p.now=1-p.now;p.count++;p.turns[p.now]=p.count*.618%shape.hits[k].n;
+    }else if(hit<.04)p.armed=true;
+    for(let j=0;j<2;j++)p.heights[j]=toward(p.heights[j],j===p.now?push*(.85+.15*lift):0,dt,.008,shape.hits[k].fall);
+  });
+  // What is held becomes the new rest: only a part of a long note or a drone keeps the edge raised.
+  bassUsual=toward(bassUsual,song[0],dt,1.2,.6);humUsual=toward(humUsual,song[1],dt,1.2,.6);
+  bass=toward(bass,Math.max(0,song[0]-.75*bassUsual),dt,.05,.18);hum=toward(hum,Math.max(0,song[1]-.6*humUsual),dt,.08,.2);
+  push=toward(push,Math.min(1,Math.abs(song[0]-bassLast)*6),dt,.03,.35);bassLast=song[0];
+  turn+=push*3*dt;
+  const strong=Math.max(...peaks[0].heights,.6*Math.max(...peaks[1].heights));
+  rim=strong*strong;glow=toward(glow,strong*(.06+.3*lift),dt,.02,.22);
+  if(Math.max(strong,...peaks[2].heights,bass,hum,glow)<.01){for(const p of peaks)p.heights.fill(0);bass=hum=push=rim=glow=0;drawEdge();return false;}
+  drawEdge();return true;
 }
-// Mastered songs sit around 0.6-0.8 most of the time, so loudness alone barely moves: the spikes come mostly from how far
-// the song just rose above its own recent average (the hits), on top of a little of the loudness itself.
-let avg=0;
-addEventListener('jam:level',e=>{const v=+e.detail||0;avg+=(v-avg)*.08;level=Math.min(1,Math.max(0,(v-.32)*.72+(v-avg)*12));levelAt=performance.now();if(!raf&&level&&can())raf=requestAnimationFrame(flow);});
-reduceMotion.addEventListener('change',()=>{
-  if(reduceMotion.matches){
-    cancelAnimationFrame(raf);raf=last=env=0;drawEdge();
-  }
+const REST=[0,0,0,0,0,0,0];
+function settle(){raf=0;if(moveEdge(REST))raf=requestAnimationFrame(settle);} // the music stopped: let what is up fall back
+function letGo(){if(!raf){drawnAt=performance.now();raf=requestAnimationFrame(settle);}}
+addEventListener('jam:level',e=>{
+  const song=String(e.detail||'').split(',').map(Number);
+  if(song.length!==7||!song.every(v=>v>=0&&v<=1)||!can())return letGo();
+  if(raf){cancelAnimationFrame(raf);raf=0;}
+  moveEdge(song);
 });
-new ResizeObserver(([e])=>{size=[e.borderBoxSize[0].inlineSize,e.borderBoxSize[0].blockSize];drawEdge();}).observe($('pill'));
+// Measure the song only while the edge can be seen moving.
+function watchMusic(){
+  if(metering===can())return;
+  metering=!metering;player('setMeter',metering);
+  if(reduceMotion.matches){cancelAnimationFrame(raf);raf=0;for(const p of peaks)p.heights.fill(0);bass=hum=rim=glow=0;drawEdge();}
+  else if(!metering)letGo();
+}
+reduceMotion.addEventListener('change',watchMusic);
+document.addEventListener('visibilitychange',watchMusic);
+new ResizeObserver(([e])=>{measureEdge(e.borderBoxSize[0].inlineSize,e.borderBoxSize[0].blockSize);drawEdge();}).observe($('pill'));
 
 const waking=()=>now()-connectSince>4000;
 function render(){
@@ -1040,6 +1106,7 @@ function render(){
   const out=live&&(showReconnect||ending||!state.hostOnline||detached||waitingForHost||!!stuck||!!playbackNotice);
   dock.classList.toggle('warn',out);
   dock.classList.toggle('live',!!(live&&!out&&state.playing));
+  watchMusic();
   $('msg').hidden=welcome&&!active&&!outdated||live&&!out&&!signinBox&&!loadFailed; // the welcome has its own line
   $('start').hidden=active||outdated;
   $('join').hidden=!(state&&!joined);
@@ -1073,7 +1140,7 @@ function render(){
   renderStatus();
   $('localExit').hidden=!offline;
   $('exitNote').hidden=!offline||!host;
-  if(!state)return;
+  if(!state)return dock.classList.remove('unread');
   for(const b of shadow.querySelectorAll('#join,#resync,#live button:not(#moveDock,.tabs button),#name'))b.disabled=offline||ending;
   $('join').disabled=offline||ending||joining;
   renderRoom();
@@ -1171,10 +1238,12 @@ function renderChat(){
   // The history you get when joining is not unread.
   if(heard===null&&state.chat||chatting&&opened)seen=last;
   seen=Math.min(seen,last); // a restarted server numbers its messages from 1 again
-  $('unread').hidden=last<=seen;
-  $('tabChat').setAttribute('aria-label',last>seen?'Chat, new messages':'Chat');
+  const fresh=chat.filter(m=>m.n>seen&&(!me||m.from!==me)).length;
+  $('unread').hidden=!fresh;$('unread').textContent=fresh>9?'9+':String(fresh);
+  dock.classList.toggle('unread',fresh>0);if(fresh&&!opened)$('open').setAttribute('aria-label','Open the Jam panel, new messages');
+  $('tabChat').setAttribute('aria-label',fresh?'Chat, '+fresh+' new':'Chat');
   $('clearChat').hidden=!chat.length;
-  if(key===renderedChat)return;
+  if(key===renderedChat){if(state.chat)heard??=last;return;} // an empty chat looks like the preview's: what comes next is new
   renderedChat=key;
   const list=$('messages'),atEnd=list.scrollHeight-list.scrollTop-list.clientHeight<24;
   // Your own messages sit on the right; a run from one person shows their name once and their picture at its end.
@@ -1273,17 +1342,17 @@ function renderRoom(){
   const q=$('queue');q.replaceChildren();
   $('qcount').textContent=state.queue.length?String(state.queue.length):'';
   state.queue.forEach((t,index)=>{
-    const li=document.createElement('li'),span=document.createElement('span'),by=document.createElement('small');
-    span.className='t';span.title=t.title+' — '+t.artist;span.textContent=t.title;by.textContent=t.artist;span.append(by);li.append(span);
+    const li=document.createElement('li'),span=document.createElement('span'),line=document.createElement('span'),by=document.createElement('small');
+    span.className='t';line.className='by';span.title=t.title+' — '+t.artist;span.textContent=t.title;by.textContent=t.artist;line.append(by);span.append(line);li.append(span);
     if(t.addedBy){
       const credit=document.createElement('small');
       credit.textContent='Added by '+t.addedBy;
       span.title+='\n'+credit.textContent;
-      span.append(credit);
+      line.append(credit);
     }
-    if(host){const b=document.createElement('button');b.innerHTML=ICON.play+'<span>Play</span>';b.setAttribute('aria-label','Play '+t.title+' now');
+    if(host){const b=document.createElement('button');b.innerHTML=ICON.play+'<span>Play</span>';b.title='Play now';b.setAttribute('aria-label','Play '+t.title+' now');
       b.onclick=()=>next(t,index);
-      const x=document.createElement('button');x.className='icon';x.innerHTML=ICON.remove;x.setAttribute('aria-label','Remove '+t.title+' from the queue');
+      const x=document.createElement('button');x.className='icon';x.innerHTML=ICON.remove;x.title='Remove';x.setAttribute('aria-label','Remove '+t.title+' from the queue');
       x.onclick=()=>send({type:'remove',id:t.id});li.append(b,x);}
     q.append(li);
   });

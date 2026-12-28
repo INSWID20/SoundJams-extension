@@ -91,10 +91,12 @@ async function clearOverlays(page){
       invite=host.url();assert.match(invite,/#jam=[\w-]+$/);
       return{invite:invite.replace(/#jam=.*/,'#jam=…')};
     });
-    await step('the playing song sends its loudness (jam:level) for the Jam pill',async()=>{
+    await step('the playing song sends its bands and hits (jam:level) for the folded Jam pill',async()=>{
       await host.bringToFront();
-      const peak=await host.evaluate(()=>new Promise(res=>{let m=0;const h=e=>{m=Math.max(m,e.detail);};
+      await host.locator('#min').click(); // measured only while the edge shows
+      const peak=await host.evaluate(()=>new Promise(res=>{let m=0;const h=e=>{m=Math.max(m,...String(e.detail||0).split(',').map(Number));};
         addEventListener('jam:level',h);setTimeout(()=>{removeEventListener('jam:level',h);res(m);},2000);}));
+      await host.locator('#open').click();
       assert.ok(peak>0.02,'loudest jam:level in 2 s: '+peak);return{detail:'peak '+peak};
     });
     await step('guest joins from the invite link and hears the same moment',async()=>{

@@ -46,7 +46,7 @@ Anyone with the invite link can connect and receive the tracks, queue, names and
 - On soundcloud.com, until you clear the site's data: your display name so you don't retype it, which side the pill sits on, and that you have seen the welcome.
 - For the current tab only (cleared when the tab closes): the room code, your access codes (including the host's), the chat key, whether you have been in sync, and whether the panel is open.
 - SoundCloud's own page can read the values above.
-- **The moving edge of the pill.** While you are in a Jam, the extension measures how loud the song is, inside your browser. The sound is not recorded, saved or sent anywhere. For songs whose sound can't be measured, it reads SoundCloud's own loudness drawing of the song, by asking soundcloud.com for the track's page and SoundCloud's file server (`sndcdn.com`) for the drawing.
+- **The moving edge of the pill.** While you are in a Jam, the extension measures how loud the song's low, middle and high sounds are, inside your browser. The sound is not recorded, saved or sent anywhere. For songs whose sound can't be measured, it reads SoundCloud's own loudness drawing of the song, by asking soundcloud.com for the track's page and SoundCloud's file server (`sndcdn.com`) for the drawing.
 - To show track titles and artwork, the extension asks SoundCloud's public oEmbed service (`soundcloud.com/oembed`) about tracks in the room. That request goes to SoundCloud, as any visit to soundcloud.com does.
 - Each listener’s browser loads profile photos directly from SoundCloud’s image service (`i1.sndcdn.com`) without a referrer. Normal browser caching may apply.
 

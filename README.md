@@ -50,7 +50,7 @@ The queue shows who added each track. The host can open **Room options** to paus
 
 Open **People** to see who’s listening or edit your name. Choose **+ Add** beside **Up next** to paste a SoundCloud track link into the queue. Hover over a clipped queue title to read it in full. Press the song or artist name in the panel to open its page. In narrower windows the folded Jam is a small round button.
 
-The **Chat** tab is for talking while you listen. A red dot marks new messages, and a folded panel shows them above the pill. The host can clear the chat from **Room options**. Press **Add timestamp** to put the song's current time in your message, or type a time such as 1:18 yourself. The host can press a time in the chat to take everyone there while that song is on.
+The **Chat** tab is for talking while you listen. The tab counts new messages. While the panel is folded, a new message shows above the pill and a pink ring stays on the pill's dot until you've seen it. The host can clear the chat from **Room options**. Press **Add timestamp** to put the song's current time in your message, or type a time such as 1:18 yourself. The host can press a time in the chat to take everyone there while that song is on.
 
 **Profile pictures.** Starting or joining while signed in automatically shows your SoundCloud photo to the room, even when your Jam name is different. Signed-out listeners use initials. A signed-in listener with a missing or unavailable image gets a profile icon. Opening an invitation alone does not share your photo.
 

@@ -86,6 +86,9 @@ async function chatChecks(browser,errors){
 
   const p=await enter(false,KEY);
   assert.ok(await p.evaluate(()=>!location.hash.includes('k=')),'the key leaves the address bar');
+  // Joined from a preview, which has no chat, into an empty chat: the first message ever is still new.
+  await show(p,[]);await show(p,[[1,'first']]);await p.locator('#unread').waitFor();
+  await p.locator('#tabChat').click();assert.ok(await p.locator('#unread').isHidden());await p.locator('#tabMusic').click();
   await show(p,[[1,'<b>hi</b>\u202e']]);
   assert.ok(await p.locator('#chat').isHidden(),'chat stays in its own tab');
   await p.locator('#tabChat').click();
@@ -144,11 +147,16 @@ async function chatChecks(browser,errors){
   await p.locator('#tabMusic').click();
   await show(p,[[1,'a'],[2,'and again']]);
   await p.locator('#unread').waitFor();
+  assert.equal(await p.locator('#unread').textContent(),'2','the Chat tab counts new messages');
   await p.locator('#tabChat').click();
   assert.ok(await p.locator('#unread').isHidden());
   await p.locator('#min').click();
   await show(p,[[3,'a'],[4,'over here']]);
   await p.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('arrival').textContent==='Bea: over here');
+  // Folded, the notice goes after 5 s; the ring on the pill stays until the messages are seen.
+  const marked=()=>p.evaluate(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('dock').classList.contains('unread'));
+  assert.ok(await marked());assert.match(await p.locator('#open').getAttribute('aria-label'),/new messages/);
+  await p.locator('#open').click();assert.equal(await marked(),false,'opening the chat clears the mark');
   assert.equal(await p.locator('#messages .del').count(),0,'a guest cannot delete messages');
   await p.close();
 
@@ -293,6 +301,42 @@ async function directChecks(browser,errors){
   console.log('PASS track page direct add, duplicate click, full queue and exit');
 }
 
+// The queue shows whole rows, long titles take two lines, any artwork leaves the pill readable, and nothing moves by itself.
+async function panelLookChecks(browser,errors){
+  const p=await panel(browser,true,errors);
+  await p.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=8;
+    const x=canvas.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,8,8);const white=canvas.toDataURL();
+    window.fetch=async url=>String(url).includes('oembed')?{ok:true,json:async()=>({thumbnail_url:white})}:{ok:false};
+    local.url=track('white').url;
+    state('white',{track:{...track('white'),title:'A very long track title that cannot fit on a single line (Extended Instrumental Mix)'},
+      queue:Array.from({length:9},(_,i)=>({...track('q'+i),artist:'An artist with quite a long name',addedBy:i%2?undefined:'Somebody Longname'}))});
+  });
+  for(const [width,height,rows] of [[1366,650,2],[1366,800,3],[1920,900,4],[2560,1100,5]]){
+    await p.setViewportSize({width,height});await p.waitForTimeout(50);
+    for(const top of [0,70,9999]){
+      const cut=await p.evaluate(async top=>{
+        const list=document.querySelector('#jam-extension-root').shadowRoot.getElementById('queue');
+        list.scrollTop=top;await new Promise(done=>setTimeout(done,250));
+        const box=list.getBoundingClientRect(),seen=[...list.children].map(li=>li.getBoundingClientRect()).filter(r=>r.bottom>box.top+1&&r.top<box.bottom-1);
+        return{rows:seen.length,cut:seen.filter(r=>r.top<box.top-1||r.bottom>box.bottom+1).length};
+      },top);
+      assert.deepEqual(cut,{rows,cut:0},'partly hidden queue rows at '+width+'x'+height+' scrolled '+top);
+    }
+  }
+  const look=await p.evaluate(()=>{
+    const s=document.querySelector('#jam-extension-root').shadowRoot,title=s.querySelector('.title');
+    return{lines:Math.round(title.clientHeight/parseFloat(getComputedStyle(title).lineHeight)),
+      credit:[...s.querySelectorAll('#queue li:first-child small')].at(-1).scrollWidth>0,
+      body:s.querySelector('#pillTint stop').getAttribute('stop-color').match(/\d+/g).map(Number),
+      moving:s.getAnimations?.().filter(a=>a.playState==='running'&&a.effect.getTiming().iterations===Infinity).length||0};
+  });
+  assert.equal(look.lines,2);assert.ok(look.credit);
+  assert.ok(Math.max(...look.body)<=70,'white artwork leaves the pill too light for its text: '+look.body);
+  assert.equal(look.moving,0,'something animates on its own');
+  await p.close();console.log('PASS whole queue rows at four sizes, two-line titles, readable pill on white artwork, no idle animation');
+}
+
 async function visibleLeaveChecks(browser,errors){
   const p=await panel(browser,false,errors),h=await panel(browser,true,errors);
   // Leave sits in the pill whether the panel is open or folded, and still fits beside Resync and in the host's question.
@@ -322,7 +366,7 @@ async function visibleLeaveChecks(browser,errors){
   await p.setViewportSize({width:1920,height:800});
   // The edge spikes with the music only while folded; opening the panel settles it back to the plain capsule.
   await p.emulateMedia({reducedMotion:'no-preference'});
-  await p.evaluate(()=>{setInterval(()=>dispatchEvent(new CustomEvent('jam:level',{detail:String(Math.random()>.5?1:.3)})),33);});
+  await p.evaluate(()=>{setInterval(()=>dispatchEvent(new CustomEvent('jam:level',{detail:(window.beat=!window.beat)?'.9,.5,.3,1,0,0,0':'.5,.3,.2,0,0,0,0'})),90);});
   const reach=()=>p.evaluate(async()=>{
     const s=document.querySelector('#jam-extension-root').shadowRoot;let most=0;
     for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,30));const e=s.getElementById('edge').getBBox();most=Math.max(most,e.height-s.getElementById('pill').offsetHeight);}
@@ -546,16 +590,16 @@ async function panelChecks(browser,errors){
       id+' outside 320x480: '+JSON.stringify(box));
   }
   assert.ok(await host.locator('#faces').isVisible(),'listener avatars visible');
-  // A strong onset should lift the folded pill's top crest well past the old 9px edge.
+  // A strong hit lifts the folded pill's edge well past 9px, above or below.
   await host.setViewportSize({width:1920,height:800});
   await host.locator('#min').click();
   await host.emulateMedia({reducedMotion:'no-preference'});
-  await host.evaluate(()=>dispatchEvent(new CustomEvent('jam:level',{detail:1})));
-  await host.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('edge').getBBox().y < -12);
+  await host.evaluate(()=>dispatchEvent(new CustomEvent('jam:level',{detail:'1,.5,.3,1,0,0,1'})));
+  await host.waitForFunction(()=>{const b=document.querySelector('#jam-extension-root').shadowRoot.getElementById('edge').getBBox();return Math.max(-b.y,b.y+b.height-48)>9;});
   const bounds=await host.locator('#edge').boundingBox();
   const box=await host.locator('#pill').boundingBox();
-  assert.ok(bounds.x>=0&&bounds.x+bounds.width<=1920&&bounds.y>=box.y-17);
-  assert.ok(bounds.y+bounds.height<=box.y+box.height+17);
+  assert.ok(bounds.x>=0&&bounds.x+bounds.width<=1920&&bounds.y>=box.y-26);
+  assert.ok(bounds.y+bounds.height<=box.y+box.height+26);
   await host.emulateMedia({reducedMotion:'reduce'});
   await host.waitForFunction(()=>document.querySelector('#jam-extension-root').shadowRoot.getElementById('edge').getBBox().y>=0);
   assert.equal(await host.locator('.dot').first().evaluate(dot=>getComputedStyle(dot,'::after').animationName),'none');
@@ -888,6 +932,7 @@ async function restartChecks(browser,errors){
     await arrivalChecks(browser,errors);
     await chatChecks(browser,errors);await chatTimeChecks(browser,errors);await welcomeChecks(browser,errors);
     await directChecks(browser,errors);
+    await panelLookChecks(browser,errors);
     await visibleLeaveChecks(browser,errors);
     await oneJamChecks(browser,errors);
     await roomControlChecks(browser,errors);

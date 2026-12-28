@@ -3,7 +3,7 @@
 // never added to the DOM; the only way to reach it is to catch it when SoundCloud calls play().
 //
 // Talks to jam.js (isolated world) with JSON strings on window CustomEvents:
-//   jam:cmd    {id, fn, args}  -> fn is one of getState, getAvatar, play, pause, seek, loadTrack, cancelLoad, setEndPlan, holdTrack
+//   jam:cmd    {id, fn, args}  -> fn is one of getState, getAvatar, play, pause, seek, loadTrack, cancelLoad, setEndPlan, setMeter, holdTrack
 //   jam:reply  {id, result}
 //   jam:change {reason, state} -> play | pause | playing | waiting | seeked | ended | durationchange | track | signin | signin-closed | otherdevice
 (()=>{
@@ -135,28 +135,46 @@
     return originalPlay.apply(this,arguments);
   };
 
-  // Loudness for the Jam pill: jam:level events, 0..1, ~30 a second while the sound plays, a single 0 when it stops.
-  // Reads a captureStream() copy into an analyser wired to nothing: SoundCloud's own sound is never rerouted
+  // What the Jam pill's edge follows. While jam.js shows it, jam:level carries seven numbers from 0 to 1 per frame,
+  // "bass,mid,treble,kick,snare,hat,lift": how loud each band is, how hard it was just hit, and how far the song has risen
+  // above its last seconds (a drop). An empty one says the music stopped or fell silent.
+  // Reads a captureStream() copy into analysers wired to nothing: SoundCloud's own sound is never rerouted
   // (createMediaElementSource would, and any failure there silences the music).
-  let ctx=null,an=null,buf=null,tapEl=null,tapStream=null,tapTrack=null,tap=null,levelTimer=0,lvl=0,sent=0;
-  const sendLevel=v=>{if(v||sent)dispatchEvent(new CustomEvent('jam:level',{detail:v}));sent=v;}; // zeros only once
+  let ctx=null,input=null,tapEl=null,tapStream=null,tapTrack=null,tap=null,metering=false,frame=0,lastFrame=0,sent='';
+  // Each band: its filters, the samples one reading covers (short for treble, two waves of a low bass note), how many dB
+  // under the whole song its loudest moment may sit, the smallest rise that can be a hit and how long a rise stays news.
+  const BANDS=[
+    {filters:[['lowpass',130],['lowpass',130]],size:1024,under:14,least:1.2,memory:.13},
+    {filters:[['highpass',240],['lowpass',3500]],size:512,under:14,least:2.2,memory:.08},
+    {filters:[['highpass',6500],['highpass',6500]],size:256,under:28,least:3,memory:.05},
+  ].map(b=>({...b,an:null,buf:new Float32Array(b.size),db:-120,floor:null,top:null,usual:0,crest:0}));
+  let songTop=null,near=0,far=0,age=0; // the song's own loudness: recent peak, last moment, last seconds (dB); seconds heard
+  const ease=(dt,seconds)=>1-Math.exp(-dt/seconds),clamp=v=>Math.max(0,Math.min(1,v));
+  const sendLevel=v=>{if(v||sent)dispatchEvent(new CustomEvent('jam:level',{detail:v}));sent=v;}; // silence is said once
+  function setMeter(on){metering=on===true;if(metering)startLevel();else stopLevel();return true;}
   function startLevel(){
-    if(!endPlan||levelTimer||!audio||audio.paused||document.hidden)return; // only in a Jam
+    if(!metering||!endPlan||frame||!audio||audio.paused||document.hidden)return; // only while the edge can be seen
     if(tapEl!==audio){tapStream?.getTracks().forEach(t=>t.stop());tapStream=tapTrack=null;tapEl=audio;}
     try{
-      if(!ctx){ctx=new AudioContext();an=ctx.createAnalyser();an.fftSize=1024;buf=new Float32Array(an.fftSize);}
+      if(!ctx){
+        ctx=new AudioContext({latencyHint:'interactive'});input=ctx.createGain();
+        for(const b of BANDS){
+          b.an=ctx.createAnalyser();b.an.fftSize=b.size;
+          b.filters.reduce((from,[type,frequency])=>from.connect(new BiquadFilterNode(ctx,{type,frequency,Q:.707})),input).connect(b.an);
+        }
+      }
       tapStream??=audio.captureStream(); // throws on a DRM track: the waveform below covers it
       ctx.resume().catch(()=>{}); // without a click on the page yet it stays suspended and we send nothing
     }catch{}
-    levelTimer=setInterval(tickLevel,33);
+    lastFrame=performance.now();frame=requestAnimationFrame(readLevel);
   }
   function stopLevel(){
-    clearInterval(levelTimer);levelTimer=0;lvl=0;sendLevel(0);
+    cancelAnimationFrame(frame);frame=0;sendLevel('');
     if(ctx?.state==='running')ctx.suspend().catch(()=>{});
   }
   function dropTap(){
     stopLevel();tapStream?.getTracks().forEach(t=>t.stop());tapTrack?.stop();tap?.disconnect();
-    tapEl=tapStream=tapTrack=tap=null;
+    tapEl=tapStream=tapTrack=tap=null;songTop=null;
   }
   // DRM-protected tracks (EME) can't be captured, the copy is silent: use the track's waveform (SoundCloud's loudness
   // bars, 0..1 every ~0.1 s) at the playing position instead.
@@ -173,26 +191,65 @@
     const s=wave.samples;if(!s||!audio.duration)return 0;
     return s[Math.min(s.length-1,Math.floor(audio.currentTime/audio.duration*s.length))]||0;
   }
-  function captureLevel(){
+  // One loudness for the whole song: it can move the bass and show the hits, not tell a kick from a snare.
+  function readWave(){
+    const db=40*Math.log10(Math.max(.01,waveLevel()));
+    BANDS[0].db=db;BANDS[1].db=db-6;BANDS[2].db=-120;
+  }
+  function readCapture(){
     // A new track can bring a new audio track on the same element: follow it.
     const t=tapStream.getAudioTracks().findLast(x=>x.readyState==='live')||null;
-    if(t!==tapTrack){tap?.disconnect();tap=null;tapTrack?.stop();tapTrack=t; // stopping a copy never touches the sound
-     if(t){tap=ctx.createMediaStreamSource(new MediaStream([t]));tap.connect(an);}}
-    if(!t)return 0;
-    an.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;
-    const db=10*Math.log10(s/buf.length+1e-12); // RMS in dBFS: about -45 (quiet) to -7 (loud master) maps to 0..1
-    return Math.max(0,Math.min(1,(db+45)/38));
+    if(t!==tapTrack){tap?.disconnect();tap=null;tapTrack?.stop();tapTrack=t;songTop=null; // stopping a copy never touches the sound
+     if(t){tap=ctx.createMediaStreamSource(new MediaStream([t]));tap.connect(input);}}
+    for(const b of BANDS){
+      if(!t){b.db=-120;continue;}
+      b.an.getFloatTimeDomainData(b.buf);let sum=0;for(let i=0;i<b.size;i++)sum+=b.buf[i]*b.buf[i];
+      b.db=10*Math.log10(sum/b.size+1e-12);
+    }
   }
-  function tickLevel(){
+  // Everything is measured against the song itself, so a quiet recording moves the edge like a loud master. A hit is a rise
+  // above the band's last moment that also stands out from the rises this song usually makes; a held note stops rising.
+  function analyse(dt,waveform){
+    const total=10*Math.log10(BANDS.reduce((sum,b)=>sum+10**(b.db/10),0));
+    if(songTop===null){songTop=near=far=Math.max(-50,total);age=0;for(const b of BANDS){b.floor=b.top=null;b.usual=0;b.crest=8;}}
+    songTop=total>songTop?songTop+(total-songTop)*ease(dt,.05):Math.max(-50,songTop-dt); // forgets 1 dB a second
+    const heard=total>Math.max(-64,songTop-40);
+    if(heard)age+=dt;
+    near+=(Math.max(total,songTop-40)-near)*ease(dt,age<.5?.05:.3);
+    far=age<.5?near:far+(near-far)*ease(dt,6); // starting to listen is not a drop
+    const level=[0,0,0],hit=[0,0,0];
+    BANDS.forEach((b,i)=>{
+      const least=songTop-b.under,db=Math.max(b.db,least-24);
+      b.top=Math.max(least,db,(b.top??least)-dt);b.floor??=least-24;
+      const rise=Math.max(0,db-b.floor);
+      b.floor+=(db-b.floor)*ease(dt,db<b.floor?.03:b.memory);
+      const bar=b.least+.5*b.usual;
+      b.usual+=(Math.min(rise,12)-b.usual)*ease(dt,3);
+      b.crest=Math.max(Math.min(rise,20),b.crest-(b.crest-3)*ease(dt,2));
+      if(!heard)return;
+      level[i]=clamp((db-b.top+22)/22);
+      hit[i]=clamp((rise-bar)/Math.max(2,.7*b.crest-bar))*level[i]**.7;
+    });
+    // A drum is heard in every band: a kick is heaviest in the bass, a snare brings noise along, a hi-hat is noise only.
+    const [low,middle,high]=BANDS;
+    hit[0]*=clamp((low.db-middle.db+6)/8);
+    hit[1]*=waveform?0:(.35+.65*clamp((high.db-middle.db+22)/10))*clamp((middle.db-high.db+8)/7);
+    return[...level,...hit,heard?clamp((near-far-1)/6):0];
+  }
+  function readLevel(t){
+    frame=requestAnimationFrame(readLevel);
+    if(t-lastFrame<12.5)return; // about 60 a second on any screen
+    const dt=Math.min(.1,(t-lastFrame)/1000);lastFrame=t;
     if(!audio||audio.paused||document.hidden||audio!==tapEl)return stopLevel();
-    const drm=audio.mediaKeys||!tapStream;
-    if(!drm&&ctx?.state!=='running')return;
-    lvl=lvl*.5+.5*(drm?waveLevel():captureLevel());
-    sendLevel(lvl<.005?0:Math.round(lvl*1000)/1000);
+    const waveform=!!audio.mediaKeys||!tapStream;
+    if(!waveform&&ctx?.state!=='running')return sendLevel('');
+    waveform?readWave():readCapture();
+    const now=analyse(dt,waveform);
+    sendLevel(now.some(v=>v>.004)?now.map(v=>v.toFixed(3)).join():'');
   }
   addEventListener('visibilitychange',()=>document.hidden?stopLevel():startLevel());
   // A click anywhere lets a suspended AudioContext start (browser autoplay rule).
-  addEventListener('pointerdown',()=>{if(levelTimer&&ctx?.state==='suspended')ctx.resume().catch(()=>{});},true);
+  addEventListener('pointerdown',()=>{if(frame&&ctx?.state==='suspended')ctx.resume().catch(()=>{});},true);
 
   // The redesign's player bar: the first link to /<artist>/<track> with text is the track, a link to /<artist> the artist.
   function newTrack(){
@@ -402,7 +459,7 @@
   let lastPath=null;
   setInterval(()=>{const p=trackPath();if(p&&p!==lastPath){lastPath=p;emit('track');}},500);
 
-  const api={getState,getAvatar,play,pause,seek,loadTrack,cancelLoad,setEndPlan,holdTrack};
+  const api={getState,getAvatar,play,pause,seek,loadTrack,cancelLoad,setEndPlan,setMeter,holdTrack};
   addEventListener('jam:cmd',async e=>{
     let m;try{m=JSON.parse(e.detail);}catch{return;}
     const fn=Object.hasOwn(api,m?.fn)&&api[m.fn];if(!fn)return;
