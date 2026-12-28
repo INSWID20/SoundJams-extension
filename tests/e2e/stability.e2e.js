@@ -862,6 +862,10 @@ async function queueSurfaceChecks(browser,errors){
   await embedded.waitForLoadState();
   await embedded.evaluate(()=>document.body.innerHTML='<main><div><button aria-label="Like">Like</button><button aria-label="Share">Share</button></div></main>');
   await embedded.locator('.soundjams-add').waitFor();
+  // Between two loads an embedded page has no root element: no error, and the button returns once it fills.
+  const before=errors.length;
+  await frame.evaluate(async f=>{const doc=f.contentDocument,root=doc.documentElement;root.remove();await new Promise(r=>setTimeout(r,200));root.querySelectorAll('.soundjams-add,#soundjams-track-style').forEach(el=>el.remove());doc.append(root);});
+  await embedded.locator('.soundjams-add').waitFor();assert.deepEqual(errors.slice(before),[]);
   assert.equal(await embedded.locator('.soundjams-add').getAttribute('data-track'),'https://soundcloud.com/embedded/song');
   await embedded.locator('.soundjams-add').click();
   await p.waitForFunction(()=>sent.some(m=>m.type==='add'&&m.url==='https://soundcloud.com/embedded/song'));

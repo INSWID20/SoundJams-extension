@@ -48,6 +48,7 @@ const JamTrackActions=(()=>{
     for(const [f,load] of frames)if(!f.isConnected){f.removeEventListener('load',load);frames.delete(f);}
     for(const doc of all){
       if(!documents.has(doc)){const observer=new MutationObserver(schedule);observer.observe(doc,{subtree:true,childList:true,attributes:true,attributeFilter:['href','aria-label']});documents.set(doc,observer);}
+      if(!doc.documentElement)continue; // an embedded page between two loads: the observer runs this again once it fills
       style(doc);
       const groups=new Set(doc.querySelectorAll('.soundActions .sc-button-group,.soundActions:not(:has(.sc-button-group))'));
       for(const action of doc.querySelectorAll('main button[aria-label="Like"],main button[aria-label="Share"],main button[aria-label="Repost"]')){
